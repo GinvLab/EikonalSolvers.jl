@@ -31,6 +31,9 @@ end
 @testset "Gradient w.r.t. source loc. vs. finite differences [2D Cart. coord.]" begin
     test_gradsrc_2D()
 end
+@testset "Gradients for source on grid point [2D Cart. coord.]" begin
+    test_grad_ongrid_2D()
+end
 
 # 3D
 @testset "Eikonal vs. analytical solutions const. vel. [3D Cart. coord.]" begin
@@ -46,5 +49,8 @@ end
 end
 @testset "Gradient w.r.t. source loc. vs. finite differences [3D Cart. coord.]" begin
     test_gradsrc_3D()
+end
+@testset "Gradients for source on grid point [3D Cart. coord.]" begin
+    test_grad_ongrid_3D()
 end
 

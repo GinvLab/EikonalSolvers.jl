@@ -1106,83 +1106,98 @@ end
 ###########################################################
 
 
+@inline gridspacing(grd::Grid2DCart)   = SVector(grd.hgrid, grd.hgrid)
+@inline gridspacing(grd::Grid3DCart)   = SVector(grd.hgrid, grd.hgrid, grd.hgrid)
+@inline gridspacing(grd::Grid2DSphere) = SVector(grd.Δr, grd.Δθ)
+@inline gridspacing(grd::Grid3DSphere) = SVector(grd.Δr, grd.Δθ, grd.Δφ)
+
+@inline function gridpointcoords!(xyzpt::AbstractVector{Float64}, grd::Grid2DCart, ijkpt::CartesianIndex{2})
+    xyzpt[1] = grd.x[ijkpt[1]]
+    xyzpt[2] = grd.y[ijkpt[2]]
+    return nothing
+end
+@inline function gridpointcoords!(xyzpt::AbstractVector{Float64}, grd::Grid3DCart, ijkpt::CartesianIndex{3})
+    xyzpt[1] = grd.x[ijkpt[1]]
+    xyzpt[2] = grd.y[ijkpt[2]]
+    xyzpt[3] = grd.z[ijkpt[3]]
+    return nothing
+end
+@inline function gridpointcoords!(xyzpt::AbstractVector{Float64}, grd::Grid2DSphere, ijkpt::CartesianIndex{2})
+    xyzpt[1] = grd.r[ijkpt[1]]
+    xyzpt[2] = grd.θ[ijkpt[2]]
+    return nothing
+end
+@inline function gridpointcoords!(xyzpt::AbstractVector{Float64}, grd::Grid3DSphere, ijkpt::CartesianIndex{3})
+    xyzpt[1] = grd.r[ijkpt[1]]
+    xyzpt[2] = grd.θ[ijkpt[2]]
+    xyzpt[3] = grd.φ[ijkpt[3]]
+    return nothing
+end
+
+"""
+    findenclosingbox_with_meta(grd::AbstractGridEik, xyzsrc::AbstractVector)
+
+Find the enclosing box of grid nodes around `xyzsrc`. When `xyzsrc` lies on (or within
+`reltol = 1e-2` grid spacings of) a grid line/plane/node along dimension `d`, include the
+symmetric 1-node neighborhood `max(1, i_near - 1) : min(grsize[d], i_near + 1)` along `d`
+so that both velocity and source-location sensitivities are well-posed and free of
+cell-boundary discontinuities.
+"""
+function findenclosingbox_with_meta(grd::AbstractGridEik, xyzsrc::AbstractVector)
+    grsize = SVector(grd.grsize...)
+    xyzinit = SVector(grd.cooinit...)
+    gridspac = gridspacing(grd)
+    Ndim = length(xyzsrc)
+
+    reltol = 1e-2
+    i_near = MVector{Ndim,Int64}(undef)
+    is_buffered = MVector{Ndim,Bool}(undef)
+    ranges = Vector{UnitRange{Int64}}(undef, Ndim)
+
+    for d = 1:Ndim
+        ξ = (xyzsrc[d] - xyzinit[d]) / gridspac[d]
+        inear_d = clamp(round(Int64, ξ) + 1, 1, grsize[d])
+        i_near[d] = inear_d
+        if abs(ξ - Float64(inear_d - 1)) <= reltol
+            is_buffered[d] = true
+            ranges[d] = max(1, inear_d - 1):min(grsize[d], inear_d + 1)
+        else
+            is_buffered[d] = false
+            i0 = clamp(floor(Int64, ξ) + 1, 1, grsize[d] - 1)
+            ranges[d] = i0:(i0 + 1)
+        end
+    end
+
+    Ncorn = prod(length, ranges)
+    ijksrccorn = Matrix{Int64}(undef, Ncorn, Ndim)
+    if Ndim == 2
+        row = 1
+        for j in ranges[2], i in ranges[1]
+            ijksrccorn[row, 1] = i
+            ijksrccorn[row, 2] = j
+            row += 1
+        end
+    elseif Ndim == 3
+        row = 1
+        for k in ranges[3], j in ranges[2], i in ranges[1]
+            ijksrccorn[row, 1] = i
+            ijksrccorn[row, 2] = j
+            ijksrccorn[row, 3] = k
+            row += 1
+        end
+    end
+
+    return ijksrccorn, SVector(i_near), SVector(is_buffered)
+end
+
 """
 $(TYPEDSIGNATURES)
 
-Find closest node on a grid to a given point.
+Find the enclosing box of grid nodes around a given point `xyzsrc`.
 """
 function findenclosingbox(grd::AbstractGridEik,xyzsrc::AbstractVector)::AbstractMatrix{<:Int}
-
-    grsize = SVector(grd.grsize...)
-    xyzinit = SVector(grd.cooinit...)
-
-    Ndim = length(xyzsrc)
-
-    ## set an absolute tolerance for the remainder
-    if typeof(grd)==Grid2DCart 
-        atol = 1e-4*grd.hgrid #sqrt(eps())
-        gridspac = (grd.hgrid,grd.hgrid)
-    elseif typeof(grd)==Grid3DCart
-        atol = 1e-4*grd.hgrid #sqrt(eps())
-        gridspac = (grd.hgrid,grd.hgrid,grd.hgrid)
-    elseif typeof(grd)==Grid2DSphere
-        atol = 1e-4*min(grd.Δr,grd.Δθ)
-        gridspac = (grd.Δr,grd.Δθ)
-    end
-
-    # xyzres = (xyzsrc.-xyzinit)./grd.hgrid
-    # # make sure to get integers
-    # ijkpt = floor.(Int64,xyzres) .+ 1 # .+1 julia indexing...
-
-    xyzres = MVector{Ndim,Float64}(undef)
-    remainder = MVector{Ndim,Float64}(undef)
-    for d=1:Ndim
-        xyzres[d],remainder[d] = divrem(xyzsrc[d]-xyzinit[d],gridspac[d])
-    end
-    ijkpt = floor.(Int64,xyzres) .+ 1 # .+1 julia indexing...            
-
-  
-    if all(isapprox.(remainder,0.0,atol=1e-8))   #all(remainder.==0.0)
-        #####################################################
-        ##
-        ##  The point COINCIDES with a grid point
-        ##
-        ijksrccorn = SMatrix{1,Ndim,Int64}(ijkpt')
-        return ijksrccorn
-
-    else
-        #####################################################
-        ##
-        ##  The point does NOT coincide with a grid point
-        ##
-
-        ## if at the edges of domain choose previous square...
-        for d=1:Ndim
-            if ijkpt[d]==grsize[d]
-                ijkpt[d] -= 1 
-            end
-        end
-
-        ## vvvv WRITE the stuff below in a better way!!!  vvvv
-        ## ORDER MATTERS for the rest of the algorithm!!
-        if Ndim==2
-            ijksrccorn = SMatrix{2^Ndim,Ndim,Int64}([ijkpt';
-                                                     (ijkpt .+ (1,0))';
-                                                     (ijkpt .+ (0,1))';
-                                                     (ijkpt .+ (1,1))'])
-        elseif Ndim==3
-            ijksrccorn = SMatrix{2^Ndim,Ndim,Int64}([ijkpt';
-                                                     (ijkpt .+ (1,0,0))';
-                                                     (ijkpt .+ (0,1,0))';
-                                                     (ijkpt .+ (0,0,1))';
-                                                     (ijkpt .+ (1,1,0))';
-                                                     (ijkpt .+ (0,1,1))';
-                                                     (ijkpt .+ (1,0,1))';
-                                                     (ijkpt .+ (1,1,1))'])
-        end
-        return ijksrccorn
-        
-    end
+    ijksrccorn, _, _ = findenclosingbox_with_meta(grd, xyzsrc)
+    return ijksrccorn
 end
 
 #############################################################
@@ -1196,126 +1211,137 @@ function sourceboxloctt!(fmmvars::AbstractFMMVars,vel::Array{Float64,N},srcpos::
                          grd::AbstractGridEik ) where N
 
     Ndim = length(srcpos)
-    # get the position and velocity of corners around source
-    ijkcorn = findenclosingbox(grd,srcpos)
-    Ncorn = size(ijkcorn,1)
+    grsize = SVector(grd.grsize...)
+    xyzinit = SVector(grd.cooinit...)
+    gridspac = gridspacing(grd)
 
-    if Ncorn==1
-        ##
-        ## Source on a grid point, re-allocate some arrays...
-        ##        
-        fmmvars.srcboxpar.ijksrc   = MMatrix{Ncorn,Ndim,Int64}(undef)
-        fmmvars.srcboxpar.velcorn  = MVector{Ncorn,Float64}(undef)
-        fmmvars.srcboxpar.distcorn = MVector{Ncorn,Float64}(undef)
-    elseif size(fmmvars.srcboxpar.ijksrc,1) != Ncorn
-        ##
-        ## Previous run re-allocated arrays to size(.,1)==1, so, re-allocate again
-        ##   to re-enlarge arrays...
-        ## 
-        fmmvars.srcboxpar.ijksrc   = MMatrix{Ncorn,Ndim,Int64}(undef)
-        fmmvars.srcboxpar.velcorn  = MVector{Ncorn,Float64}(undef)
-        fmmvars.srcboxpar.distcorn = MVector{Ncorn,Float64}(undef)
+    ## If the source is halfway between grid points along any dimension,
+    ## shift it slightly (with distinct per-axis factors) so FMM heap ties
+    ## along symmetry lines/planes do not drop multi-dimensional derivatives.
+    eff_srcpos = Vector{Float64}(undef, Ndim)
+    issrchalfway = MVector{Ndim,Bool}(undef)
+    halfway_factors = SA[1.0e-4, 1.37e-4, 1.73e-4]
+    for d = 1:Ndim
+        ξ_raw = (srcpos[d] - xyzinit[d]) / gridspac[d]
+        frac = ξ_raw - floor(ξ_raw)
+        if abs(frac - 0.5) <= 6e-5
+            issrchalfway[d] = true
+            eff_srcpos[d] = clamp(srcpos[d] + halfway_factors[d] * gridspac[d],
+                                  xyzinit[d], xyzinit[d] + (grsize[d] - 1) * gridspac[d])
+        else
+            issrchalfway[d] = false
+            eff_srcpos[d] = srcpos[d]
+        end
+    end
+    if any(issrchalfway)
+        whichdir = findall(issrchalfway)
+        srcshift = 1e-4 * minimum(gridspac)
+        @warn "sourceboxloctt(): Shifting the source position along dimension(s) $(whichdir) by ~$(round(srcshift,sigdigits=3)) [1e-4*grd.hgrid] "
     end
 
-    ## Set some srcboxpar fields
+    ## Get the enclosing box (with symmetric neighborhood when on/near grid nodes/lines)
+    ijkcorn, i_near, is_buffered = findenclosingbox_with_meta(grd, eff_srcpos)
+    Ncorn = size(ijkcorn, 1)
+
+    if size(fmmvars.srcboxpar.ijksrc, 1) != Ncorn
+        fmmvars.srcboxpar.ijksrc      = zeros(Int64, Ncorn, Ndim)
+        fmmvars.srcboxpar.velcorn     = zeros(Float64, Ncorn)
+        fmmvars.srcboxpar.distcorn    = zeros(Float64, Ncorn)
+        fmmvars.srcboxpar.srcweights  = zeros(Float64, Ncorn)
+        fmmvars.srcboxpar.dsrcweights = zeros(Float64, Ncorn, Ndim)
+    end
+
     fmmvars.srcboxpar.ijksrc .= ijkcorn
-    fmmvars.srcboxpar.xyzsrc .= srcpos
+    fmmvars.srcboxpar.xyzsrc .= eff_srcpos
 
-    ## corner position
-    xyzpt = MVector{Ndim,Float64}(undef)
-
-    ## set ttime around source 
-    for l=1:Ncorn
-        #i,j = ijcorn[l,:]
-        ijkpt = CartesianIndex(Tuple(ijkcorn[l,:]))
-
-        ## set status = accepted == 2
-        fmmvars.status[ijkpt] = 2
-
-        if typeof(grd)==Grid2DCart
-            xyzpt .= (grd.x[ijkpt[1]],grd.y[ijkpt[2]])
-        elseif typeof(grd)==Grid3DCart
-            xyzpt .= (grd.x[ijkpt[1]],grd.y[ijkpt[2]],grd.z[ijkpt[3]])
-        elseif typeof(grd)==Grid2DSphere
-            xyzpt .= (grd.r[ijkpt[1]],grd.θ[ijkpt[2]])
-        elseif typeof(grd)==Grid3DSphere
-            xyzpt .= (grd.r[ijkpt[1]],grd.θ[ijkpt[2]],grd.φ[ijkpt[3]])
-        end    
-
-        # set the distance from corner to origin
-        distcorn = distance2points(grd,xyzpt,srcpos)
-
-        ## Set some srcboxpar fields
-        fmmvars.srcboxpar.velcorn[l]  = vel[ijkpt]
-        fmmvars.srcboxpar.distcorn[l] = distcorn
-
-        # set the traveltime to corner
-        fmmvars.ttime[ijkpt] = distcorn / vel[ijkpt]
-
+    ## Compute C1-smooth cubic Hermite interpolation weights for slowness at the source.
+    ## On a grid node t_d = 0 or 1, phi'(t_d) = 0, weight = 1 at the source node and 0 elsewhere.
+    c0 = MVector{Ndim,Int64}(undef)
+    c1 = MVector{Ndim,Int64}(undef)
+    phi = MVector{Ndim,Float64}(undef)
+    dphi = MVector{Ndim,Float64}(undef)
+    for d = 1:Ndim
+        ξ = clamp((eff_srcpos[d] - xyzinit[d]) / gridspac[d], 0.0, Float64(grsize[d] - 1))
+        c0_d = clamp(floor(Int64, ξ) + 1, 1, grsize[d] - 1)
+        c0[d] = c0_d
+        c1[d] = c0_d + 1
+        t = ξ - Float64(c0_d - 1)
+        phi[d] = t * t * (3.0 - 2.0 * t)
+        dphi[d] = 6.0 * t * (1.0 - t) / gridspac[d]
     end
 
-   
-    ## If the source is exactly in the middle of four corners, move it by a bit...
-    if Ncorn>1
-        ## amount to move the source position
-        if typeof(grd)==Grid2DCart 
-            srcshift = 1e-4*grd.hgrid   #1e3*sqrt(eps())
-            gridspac = (grd.hgrid,grd.hgrid)
-        elseif typeof(grd)==Grid3DCart
-            srcshift = 1e-4*grd.hgrid #sqrt(eps())
-            gridspac = (grd.hgrid,grd.hgrid,grd.hgrid)
-        elseif typeof(grd)==Grid2DSphere
-            srcshift = 1e-4*min(grd.Δr,grd.Δθ)
-            gridspac = (grd.Δr,grd.Δθ)
-        elseif typeof(grd)==Grid3DSphere
-            srcshift = 1e-4*min(grd.Δr,grd.Δθ,grd.Δφ)
-            gridspac = (grd.Δr,grd.Δθ,grd.Δφ)
-        end
-        ## origin of coordinates
-        xyzinit = SVector(grd.cooinit...)
-
-        # check if the source position is halfway between grid points
-        #   in each direction
-        remainder = MVector{Ndim,Float64}(undef)
-        for d=1:Ndim
-            remainder[d] = rem(srcpos[d]-xyzinit[d],gridspac[d])
-        end
-        issrchalfway = remainder.≈gridspac./2.0
-
-        # if any source coordinate is halfway, shift the source
-        if any(issrchalfway)
-
-            new_srcpos = copy(srcpos)
-            for d=1:Ndim
-                if issrchalfway[d]
-                    ## if the source position is halfway between nodes
-                    ##   along current direction [d], shift it away
-                    new_srcpos[d] = srcpos[d] .+ srcshift
-                end
-            end
-   
-            whichdir = findall(issrchalfway)
-            @warn "sourceboxloctt(): Shifting the source position along dimension(s) $(whichdir) by $(round(srcshift,sigdigits=3)) [1e-4*grd.hgrid] "
-            fmmvars.srcboxpar.xyzsrc .= new_srcpos
-
-            for l=1:Ncorn
-                ijkpt = CartesianIndex(Tuple(ijkcorn[l,:]))
-                ## corner position
-                if typeof(grd)==Grid2DCart
-                    xyzpt .= (grd.x[ijkpt[1]],grd.y[ijkpt[2]])
-                elseif typeof(grd)==Grid3DCart
-                    xyzpt .= (grd.x[ijkpt[1]],grd.y[ijkpt[2]],grd.z[ijkpt[3]])
-                elseif typeof(grd)==Grid2DSphere
-                    xyzpt .= (grd.r[ijkpt[1]],grd.θ[ijkpt[2]])
-                elseif typeof(grd)==Grid3DSphere
-                    xyzpt .= (grd.r[ijkpt[1]],grd.θ[ijkpt[2]],grd.φ[ijkpt[3]])
-                end
-                # set the distance from corner to origin
-                fmmvars.srcboxpar.distcorn[l] = distance2points(grd,xyzpt,srcpos)
-                # traveltime
-                fmmvars.ttime[ijkpt] = fmmvars.srcboxpar.distcorn[l] / vel[ijkpt]
+    w1d = MVector{Ndim,Float64}(undef)
+    dw1d = MVector{Ndim,Float64}(undef)
+    for l = 1:Ncorn
+        incell = true
+        for d = 1:Ndim
+            idx_d = ijkcorn[l, d]
+            if idx_d == c0[d]
+                w1d[d] = 1.0 - phi[d]
+                dw1d[d] = -dphi[d]
+            elseif idx_d == c1[d]
+                w1d[d] = phi[d]
+                dw1d[d] = dphi[d]
+            else
+                incell = false
+                break
             end
         end
+        if incell
+            wprod = 1.0
+            for d = 1:Ndim
+                wprod *= w1d[d]
+            end
+            fmmvars.srcboxpar.srcweights[l] = wprod
+            for r = 1:Ndim
+                dwprod = dw1d[r]
+                for d = 1:Ndim
+                    if d != r
+                        dwprod *= w1d[d]
+                    end
+                end
+                fmmvars.srcboxpar.dsrcweights[l, r] = dwprod
+            end
+        else
+            fmmvars.srcboxpar.srcweights[l] = 0.0
+            for r = 1:Ndim
+                fmmvars.srcboxpar.dsrcweights[l, r] = 0.0
+            end
+        end
+    end
+
+    ## Corner velocities and distances from source
+    xyzpt = MVector{Ndim,Float64}(undef)
+    slowsrc = 0.0
+    for l = 1:Ncorn
+        ijkpt = CartesianIndex(Tuple(ijkcorn[l, :]))
+        gridpointcoords!(xyzpt, grd, ijkpt)
+        dist_l = distance2points(grd, xyzpt, eff_srcpos)
+        vel_l = vel[ijkpt]
+        fmmvars.srcboxpar.velcorn[l] = vel_l
+        fmmvars.srcboxpar.distcorn[l] = dist_l
+        slowsrc += fmmvars.srcboxpar.srcweights[l] / vel_l
+    end
+
+    ## Set traveltime using path-averaged slowness 0.5 * (1/v_src + 1/v_s) * d_s,
+    ## and mark source-aligned apex/ridge nodes with status = 3 (accepted for 1st-order,
+    ## excluded as 2nd-order back-nodes so 2nd-order stencils do not cross the source cone).
+    for l = 1:Ncorn
+        ijkpt = CartesianIndex(Tuple(ijkcorn[l, :]))
+        dist_l = fmmvars.srcboxpar.distcorn[l]
+        vel_l = fmmvars.srcboxpar.velcorn[l]
+        fmmvars.ttime[ijkpt] = 0.5 * dist_l * (slowsrc + 1.0 / vel_l)
+
+        is_apex = any(is_buffered)
+        if is_apex
+            for d = 1:Ndim
+                if is_buffered[d] && ijkcorn[l, d] != i_near[d]
+                    is_apex = false
+                    break
+                end
+            end
+        end
+        fmmvars.status[ijkpt] = is_apex ? UInt8(3) : UInt8(2)
     end
 
     return

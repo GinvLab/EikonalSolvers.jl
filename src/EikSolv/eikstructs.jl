@@ -410,13 +410,17 @@ end
 
 mutable struct SourceBoxParams
     "(i,j[,k]) positions of the corners surrounding the source location"
-    ijksrc::MArray
+    ijksrc::Matrix{Int64}
     "(x,y[,z]) position of the source"
-    xyzsrc::MVector
-    "coefficient matrix for the interpolation of the velocity"
-    velcorn::MVector
+    xyzsrc::Vector{Float64}
+    "velocity values at the corners surrounding the source location"
+    velcorn::Vector{Float64}
     "distance from the corners to the source location"
-    distcorn::MVector
+    distcorn::Vector{Float64}
+    "smooth interpolation weights of the source slowness w.r.t. the corners"
+    srcweights::Vector{Float64}
+    "spatial derivatives of srcweights w.r.t. the source coordinates"
+    dsrcweights::Matrix{Float64}
 end
 
 ####################################
@@ -447,10 +451,12 @@ struct FMMVars2D <: AbstractFMMVars
         else
             ## there is NO refinement
             Ncoe = 4
-            srcboxpar = SourceBoxParams(MMatrix{Ncoe,2}(zeros(Int64,Ncoe,2)),
-                                        MVector{2}(zeros(2)),
-                                        MVector{Ncoe}(zeros(Ncoe)),
-                                        MVector{Ncoe}(zeros(Ncoe)) )
+            srcboxpar = SourceBoxParams(zeros(Int64,Ncoe,2),
+                                        zeros(Float64,2),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe,2))
 
         end
         new(ttime,status,bheap,refinearoundsrc,srcboxpar)
@@ -478,10 +484,12 @@ struct FMMVars3D <: AbstractFMMVars
             srcboxpar = SourcePtsFromFineGrid(Array{Int64,2}(undef,0,3))
         else
             Ncoe = 8
-            srcboxpar = SourceBoxParams(MMatrix{Ncoe,3}(zeros(Int64,Ncoe,3)),
-                                        MVector{3}(zeros(3)),
-                                        MVector{Ncoe}(zeros(Ncoe)),
-                                        MVector{Ncoe}(zeros(Ncoe)) )                                          
+            srcboxpar = SourceBoxParams(zeros(Int64,Ncoe,3),
+                                        zeros(Float64,3),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe,3))
         end
         new(ttime,status,bheap,refinearoundsrc,srcboxpar)
     end

@@ -429,13 +429,9 @@ function calcgrads_singlesrc!(gradvel1::Union{AbstractArray{Float64},Nothing},
             #-----------------------------------
             #  NO refinement around the source
             #-----------------------------------
-            ## source box parameters
-            velcorn  = fmmvars.srcboxpar.velcorn
-            distcorn = fmmvars.srcboxpar.distcorn
-
             ## derivative of traveltime at source nodes w.r.t. velocity in region A
             ##   dus_dva must be in FMM order to agree with ∂fi_∂us
-            dus_dva = - diagm(distcorn) .* (1.0 ./ velcorn.^2)  # Hadamard product!
+            dus_dva = calc_dus_dva(fmmvars.srcboxpar)
 
         elseif refinearoundsrc
             #-----------------------------------
@@ -676,13 +672,8 @@ function calc_duh_dva_finegrid!(lambda_fmmord_fine,
         end
     end
 
-    ## source box parameters
-    velcorn  = fmmvars.srcboxpar.velcorn
-    distcorn = fmmvars.srcboxpar.distcorn
-    #ijksrcreg = fmmvars.srcboxpar.ijksrc
-
     ## derivative of \tau_s w.r.t. w_a
-    dtaus_dwa = - diagm(distcorn) .* (1.0./velcorn.^2) # Hadamard product!
+    dtaus_dwa = calc_dus_dva(fmmvars.srcboxpar)
 
     ##========================================
     ## Compute the T2Wa term 
@@ -967,7 +958,7 @@ function setcoeffderiv!(D::VecSPDerivMat,status::Array,irow::Integer,idxconv::Ma
     ##=======================
     ## NEW version
     ## If and only if the point has been accepted, then get the codes
-    if status[iptorig]==2
+    if status[iptorig]>=2
         # get the codes of the derivatives (+1,-2,...)
         # extract codes for X and Y
         #codex,codey = codeDeriv_orig[iptorig,1],codeDeriv_orig[iptorig,2]
@@ -1133,10 +1124,119 @@ end
 ##############################################################################
 
 """
+    calc_dus_dva(srcboxpar::SourceBoxParams)
+
+Compute the Jacobian `∂u_s / ∂v_a` (`Ncorn × Ncorn`) of the initial source-box traveltimes
+`u_s = 0.5 * d_s * (σ_src + 1/v_s)` with respect to the source-box velocities `v_a`, where
+`σ_src = ∑_a W_a / v_a`. When the source coincides with a grid node `a0`, `W_{a0} = 1` and
+`d_{a0} = 0`, giving non-zero physical sensitivity `-0.5 * d_s / v_{a0}^2` for every
+neighboring node `s ≠ a0` in the source box.
+"""
+function calc_dus_dva(srcboxpar::SourceBoxParams)
+    velcorn    = srcboxpar.velcorn
+    distcorn   = srcboxpar.distcorn
+    srcweights = srcboxpar.srcweights
+    Ncorn = length(velcorn)
+    dus_dva = zeros(Float64, Ncorn, Ncorn)
+    for a = 1:Ncorn
+        wa_inv_va2 = srcweights[a] / (velcorn[a]^2)
+        if wa_inv_va2 != 0.0
+            for s = 1:Ncorn
+                dus_dva[s, a] -= 0.5 * distcorn[s] * wa_inv_va2
+            end
+        end
+    end
+    for s = 1:Ncorn
+        dus_dva[s, s] -= 0.5 * distcorn[s] / (velcorn[s]^2)
+    end
+    return dus_dva
+end
+
+##############################################################################
+
+"""
+    calc_dus_dsr_box(srcboxpar::SourceBoxParams, grd::AbstractGridEik)
+
+Compute the Jacobian `∂u_s / ∂s_r` (`Ncorn × Ndim`) of the initial source-box traveltimes
+`u_s = 0.5 * d_s(s) * (σ_src(s) + 1/v_s)` with respect to the source coordinates `s_r`.
+"""
+function calc_dus_dsr_box(srcboxpar::SourceBoxParams, grd::AbstractGridEik)
+    velcorn     = srcboxpar.velcorn
+    distcorn    = srcboxpar.distcorn
+    ijksrc      = srcboxpar.ijksrc
+    eff_srcpos  = srcboxpar.xyzsrc
+    srcweights  = srcboxpar.srcweights
+    dsrcweights = srcboxpar.dsrcweights
+
+    Ncorn, Ndim = size(ijksrc)
+    dus_dsr = zeros(Float64, Ncorn, Ndim)
+
+    slowsrc = 0.0
+    dslowsrc = zeros(Float64, Ndim)
+    for a = 1:Ncorn
+        inv_va = 1.0 / velcorn[a]
+        slowsrc += srcweights[a] * inv_va
+        for r = 1:Ndim
+            dslowsrc[r] += dsrcweights[a, r] * inv_va
+        end
+    end
+
+    xyzpt = MVector{Ndim,Float64}(undef)
+    dd_dsr = MVector{Ndim,Float64}(undef)
+    for p = 1:Ncorn
+        ijkpt = CartesianIndex(Tuple(ijksrc[p, :]))
+        gridpointcoords!(xyzpt, grd, ijkpt)
+        dist_p = distcorn[p]
+        partderivdist_srcpos!(dd_dsr, grd, xyzpt, eff_srcpos, dist_p)
+        effslow_p = 0.5 * (slowsrc + 1.0 / velcorn[p])
+        for r = 1:Ndim
+            dus_dsr[p, r] = effslow_p * dd_dsr[r] + 0.5 * dist_p * dslowsrc[r]
+        end
+    end
+
+    return dus_dsr
+end
+
+@inline function partderivdist_srcpos!(dd_dsr::AbstractVector{Float64},
+                                       ::Union{Grid2DCart,Grid3DCart},
+                                       xyzpt::AbstractVector,
+                                       xyzsrc::AbstractVector,
+                                       dist::Float64)
+    if dist == 0.0
+        dd_dsr .= 0.0
+    else
+        inv_d = 1.0 / dist
+        for d = 1:length(xyzpt)
+            dd_dsr[d] = -(xyzpt[d] - xyzsrc[d]) * inv_d
+        end
+    end
+    return nothing
+end
+
+@inline function partderivdist_srcpos!(dd_dsr::AbstractVector{Float64},
+                                       ::Grid2DSphere,
+                                       rθpt::AbstractVector,
+                                       rθsrc::AbstractVector,
+                                       dist::Float64)
+    if dist == 0.0
+        dd_dsr .= 0.0
+    else
+        rpt, θpt = rθpt[1], rθpt[2]
+        rsrc, θsrc = rθsrc[1], rθsrc[2]
+        Δθ = θpt - θsrc
+        dd_dsr[1] = (rsrc - rpt * cosd(Δθ)) / dist
+        dd_dsr[2] = -(rpt * rsrc * sind(Δθ) * (π / 180.0)) / dist
+    end
+    return nothing
+end
+
+##############################################################################
+
+"""
 $(TYPEDSIGNATURES)
 
-Calculates the derivative of the misfit function with respect to the traveltime at the initial points around the source ("onsrc").
-    """
+Calculates the derivative of the initial traveltimes around the source ("onsrc") with respect to the source position.
+"""
 function calc_dus_dsr(lambda_coarse::AbstractArray{Float64},
                       velcart_coarse::Array{Float64,N},
                       ∂ψ_∂u_s::AbstractVector{Float64},
@@ -1146,37 +1246,7 @@ function calc_dus_dsr(lambda_coarse::AbstractArray{Float64},
     #                                                                       #
     # * * * ALL stuff must be in FMM order (e.g., fmmord.ttime) !!!! * * *  #
     #                                                                       #
-    npts = length(∂ψ_∂u_s)
-    Ndim = ndims(velcart_coarse)
-    #
-    xyzpt = MVector{Ndim,Float64}(undef)
-    #
-    dus_dsr = zeros(npts,Ndim)
-
-    ###################################################################
-    ## NO REFINEMENT around the source
-    ## Derivative of the misfit w.r.t. the source position (chain rule)
-    ###################################################################
-    velcorn  = srcboxpar_coarse.velcorn
-    distcorn = srcboxpar_coarse.distcorn
-    ijksrc = srcboxpar_coarse.ijksrc
-
-    for p=1:npts 
-        ## coordinates of point
-        if Ndim==2
-            xyzpt .= (grd.x[ijksrc[p,1]],grd.y[ijksrc[p,2]])
-            ## velocity associated with the above point
-            velsrc = velcart_coarse[ijksrc[p,1],ijksrc[p,2]]
-        elseif Ndim==3
-            xyzpt .= (grd.x[ijksrc[p,1]],grd.y[ijksrc[p,2]],grd.z[ijksrc[p,3]])
-            ## velocity associated with the above point
-            velsrc = velcart_coarse[ijksrc[p,1],ijksrc[p,2],ijksrc[p,3]]
-        end
-        ## get the derivative
-        dus_dsr[p,:] .= partderivttsrcpos(xyzpt,xyzsrc,velsrc,grd.hgrid)
-    end
-
-    return dus_dsr
+    return calc_dus_dsr_box(srcboxpar_coarse, grd)
 end
 
 ###################################################################
@@ -1188,45 +1258,16 @@ function calc_dus_dsr_finegrid(lambda_fmmord_fine,
                                srcrefvars,
                                srcboxpar_fine,
                                xyzsrc)
-    
     #                                                                       #
     # * * * ALL stuff must be in FMM order (e.g., fmmord.ttime) !!!! * * *  #
     #                                                                       #
-
-    ###################################################################
-    ## WITH REFINEMENT of around the source
-    ###################################################################
-    Ndim = ndims(srcrefvars.velcart_fine)
-
-    xyzpt = MVector{Ndim,Float64}(undef)
-
-    velcorn  = srcboxpar_fine.velcorn
-    distcorn = srcboxpar_fine.distcorn
-    ijksrc = srcboxpar_fine.ijksrc
-
-    npts_fine = size(∂u_h_dtau_s,2)
-    dtaus_dsr = zeros(npts_fine,Ndim)
-
-    for p=1:npts_fine
-        ## coordinates of point
-        if Ndim==2
-            xyzpt .= (grd_fine.x[ijksrc[p,1]],grd_fine.y[ijksrc[p,2]])
-            ## velocity associated with the above point
-            velsrc = srcrefvars.velcart_fine[ijksrc[p,1],ijksrc[p,2]]
-        elseif Ndim==3
-            xyzpt .= (grd_fine.x[ijksrc[p,1]],grd_fine.y[ijksrc[p,2]],grd_fine.z[ijksrc[p,3]])
-            ## velocity associated with the above point
-            velsrc = srcrefvars.velcart_fine[ijksrc[p,1],ijksrc[p,2],ijksrc[p,3]]
-        end
-        ## get the derivative
-        dtaus_dsr[p,:] .= partderivttsrcpos(xyzpt,xyzsrc,velsrc,grd_fine.hgrid)
-    end
+    dtaus_dsr = calc_dus_dsr_box(srcboxpar_fine, grd_fine)
 
     trm1 = ∂u_h_dtau_s * dtaus_dsr
     trm2 = H_Areg * dtaus_dsr
-    
+
     dus_dsr = trm1 .+ trm2
-    
+
     return dus_dsr
 end
 
@@ -1236,39 +1277,14 @@ function partderivttsrcpos(xyzpt::AbstractVector,inpxyzsrc::AbstractVector,vel::
                            hgrid::AbstractFloat)
     Ndim = length(xyzpt)
     deriv_xyz = zeros(Ndim)
-
-    ##---------------------------------------------
-    ## deal with the case of the source location being
-    ##   exactly aligned with one or more axes
-    shift = 1e-6*hgrid
-    xyzsrc = zeros(eltype(inpxyzsrc),size(inpxyzsrc)...)
-
-    for d=1:Ndim # loop over axes
-        align = mod(inpxyzsrc[d],hgrid)
-        if align <= eps(eltype(inpxyzsrc))
-            xyzsrc[d] = inpxyzsrc[d] + shift
-            @warn "partderivttsrcpos(): Shifting source position along axis $d by $shift, issues may arise."
-        else
-            xyzsrc[d] = inpxyzsrc[d]
-        end
-    end
-    ##---------------------------------------------
-
-    denom = vel .* sqrt.( sum((xyzpt.-xyzsrc).^2) )
-
-    if denom==0.0
-        @warn "partderivttsrcpos2D(): Source position and grid node position coincide."
-        deriv_xyz .= 0.0
+    dist = sqrt(sum((xyzpt .- inpxyzsrc).^2))
+    if dist == 0.0
         return deriv_xyz
     end
-    
-    for d=1:Ndim
-        deriv_xyz[d] = - (xyzpt[d]-xyzsrc[d]) / denom
+    denom = vel * dist
+    for d = 1:Ndim
+        deriv_xyz[d] = -(xyzpt[d] - inpxyzsrc[d]) / denom
     end
-    
-    # deriv_x = -(xpt - xsrc) / denom
-    # deriv_y = -(ypt - ysrc) / denom
-
     return deriv_xyz
 end
 

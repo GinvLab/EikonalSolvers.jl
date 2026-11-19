@@ -164,7 +164,7 @@ function calcttpt_2ndord!(fmmvars::FMMVars2D,vel::Array{Float64,2},
             isonb1st,isonb2nd = isonbord(i+ish,j+jsh,n1,n2)
                                     
             ##==== 1st order ================
-            if !isonb1st && fmmvars.status[i+ish,j+jsh]==2 ## 2==accepted
+            if !isonb1st && fmmvars.status[i+ish,j+jsh]>=2 ## >=2==accepted
                 ## first test value
                 testval1 = fmmvars.ttime[i+ish,j+jsh]
 
@@ -294,7 +294,7 @@ function calcttpt_2ndord!(fmmvars::FMMVars2D,vel::Array{Float64,2},
                     isonb1st,isonb2nd = isonbord(i+ish,j+jsh,n1,n2)
                     
                     ## 1st order
-                    if !isonb1st && fmmvars.status[i+ish,j+jsh]==2 ## 2==accepted
+                    if !isonb1st && fmmvars.status[i+ish,j+jsh]>=2 ## >=2==accepted
                         testval1 = fmmvars.ttime[i+ish,j+jsh]
                         ## pick the lowest value of the two
                         if testval1 < chosenval1 ## < only
@@ -373,7 +373,7 @@ function calcttpt_2ndord!(fmmvars::FMMVars2D,vel::Array{Float64,2},
                     isonb1st,isonb2nd = isonbord(i+ish,j+jsh,n1,n2)
                     
                     ## 1st order
-                    if !isonb1st && fmmvars.status[i+ish,j+jsh]==2 ## 2==accepted
+                    if !isonb1st && fmmvars.status[i+ish,j+jsh]>=2 ## >=2==accepted
                         testval1 = fmmvars.ttime[i+ish,j+jsh]
                         ## pick the lowest value of the two
                         if testval1 < chosenval1vec[axis] ## < only

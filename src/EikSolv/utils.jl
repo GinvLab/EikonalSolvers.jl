@@ -136,17 +136,10 @@ function smoothgradaroundsrc!(grad::AbstractArray,xysrc::AbstractVector{<:Real},
 
         rmax = radiuspx*grd.hgrid
        
-        if size(ijsrccorn,1)==1
-            imin = ijsrccorn[1]-radiuspx
-            imax = ijsrccorn[1]+radiuspx
-            jmin = ijsrccorn[2]-radiuspx
-            jmax = ijsrccorn[2]+radiuspx
-        else 
-            imin = ijsrccorn[1,1]-radiuspx
-            imax = ijsrccorn[2,1]+radiuspx
-            jmin = ijsrccorn[1,2]-radiuspx
-            jmax = ijsrccorn[3,2]+radiuspx
-        end
+        imin = minimum(ijsrccorn[:,1])-radiuspx
+        imax = maximum(ijsrccorn[:,1])+radiuspx
+        jmin = minimum(ijsrccorn[:,2])-radiuspx
+        jmax = maximum(ijsrccorn[:,2])+radiuspx
 
     
         for j=jmin:jmax
@@ -182,17 +175,10 @@ function smoothgradaroundsrc!(grad::AbstractArray,xysrc::AbstractVector{<:Real},
 
         ## for simplicity rmax is defined in terms of the radius only
         rmax = radiuspx*grd.Δr
-        if size(ijsrccorn,1)==1
-            imin = ijsrccorn[1]-radiuspx
-            imax = ijsrccorn[1]+radiuspx
-            jmin = ijsrccorn[2]-radiuspx
-            jmax = ijsrccorn[2]+radiuspx
-        else
-            imin = ijsrccorn[1,1]-radiuspx
-            imax = ijsrccorn[2,1]+radiuspx
-            jmin = ijsrccorn[1,2]-radiuspx
-            jmax = ijsrccorn[3,2]+radiuspx
-        end
+        imin = minimum(ijsrccorn[:,1])-radiuspx
+        imax = maximum(ijsrccorn[:,1])+radiuspx
+        jmin = minimum(ijsrccorn[:,2])-radiuspx
+        jmax = maximum(ijsrccorn[:,2])+radiuspx
 
         for j=jmin:jmax
             for i=imin:imax
@@ -242,21 +228,12 @@ function smoothgradaroundsrc!(grad::AbstractArray,xyzsrc::AbstractVector{<:Real}
         nx,ny,nz = grd.grsize
 
         rmax = radiuspx*grd.hgrid
-        if size(ijksrccorn,1)==1
-            imin = ijksrccorn[1]-radiuspx
-            imax = ijksrccorn[1]+radiuspx
-            jmin = ijksrccorn[2]-radiuspx
-            jmax = ijksrccorn[2]+radiuspx
-            kmin = ijksrccorn[3]-radiuspx
-            kmax = ijksrccorn[3]+radiuspx
-        else
-            imin = ijksrccorn[1,1]-radiuspx
-            imax = ijksrccorn[2,1]+radiuspx
-            jmin = ijksrccorn[1,2]-radiuspx
-            jmax = ijksrccorn[3,2]+radiuspx
-            kmin = ijksrccorn[1,1]-radiuspx
-            kmax = ijksrccorn[4,1]+radiuspx
-        end
+        imin = minimum(ijksrccorn[:,1])-radiuspx
+        imax = maximum(ijksrccorn[:,1])+radiuspx
+        jmin = minimum(ijksrccorn[:,2])-radiuspx
+        jmax = maximum(ijksrccorn[:,2])+radiuspx
+        kmin = minimum(ijksrccorn[:,3])-radiuspx
+        kmax = maximum(ijksrccorn[:,3])+radiuspx
 
         for k=kmin:kmax
             for j=jmin:jmax
@@ -285,28 +262,19 @@ function smoothgradaroundsrc!(grad::AbstractArray,xyzsrc::AbstractVector{<:Real}
     elseif typeof(grd)==Grid3DSphere
         # Spherical
         rsrc,θsrc,φsrc = xyzsrc[1],xyzsrc[2],xyzsrc[3]
-        ijksrccorn = findenclosingbox(grd,xysrc)
+        ijksrccorn = findenclosingbox(grd,xyzsrc)
      
         nr,nθ,nφ = grd.nr,grd.nθ,grd.nφ
         xsrc,ysrc,zsrc = sphericaldeg2cartesian(rsrc,θsrc,φsrc)
 
         ## for simplicity rmax is defined in terms of the radius only
         rmax = radiuspx*grd.Δr
-        if size(ijksrccorn,1)==1
-            imin = ijksrccorn[1]-radiuspx
-            imax = ijksrccorn[1]+radiuspx
-            jmin = ijksrccorn[2]-radiuspx
-            jmax = ijksrccorn[2]+radiuspx
-            kmin = ijksrccorn[3]-radiuspx
-            kmax = ijksrccorn[3]+radiuspx
-        else
-            imin = ijksrccorn[1,1]-radiuspx
-            imax = ijksrccorn[2,1]+radiuspx
-            jmin = ijksrccorn[1,2]-radiuspx
-            jmax = ijksrccorn[3,2]+radiuspx
-            kmin = ijksrccorn[1,1]-radiuspx
-            kmax = ijksrccorn[4,1]+radiuspx
-        end
+        imin = minimum(ijksrccorn[:,1])-radiuspx
+        imax = maximum(ijksrccorn[:,1])+radiuspx
+        jmin = minimum(ijksrccorn[:,2])-radiuspx
+        jmax = maximum(ijksrccorn[:,2])+radiuspx
+        kmin = minimum(ijksrccorn[:,3])-radiuspx
+        kmax = maximum(ijksrccorn[:,3])+radiuspx
 
         for k=kmin:kmax
             for j=jmin:jmax
