@@ -442,6 +442,21 @@ function test_grad_ongrid_2D()
         gvp, gsp, _ = eikgradient(vel0, grd, srcp, coordrec, dobs, stdobs, :gradvelandsrcloc, extraparams=ep)
         @test isapprox(gv0[10, 9], gvp[10, 9]; rtol=1e-2)
         @test isapprox(gs0, gsp; rtol=1e-2)
+
+        # Verify multi-source gradient equals the sum of individual source gradients
+        srcs_multi = [grd.x[10] grd.y[9]; grd.x[13] + 3.0 grd.y[11] + 4.0]
+        recs_multi = [coordrec[1], coordrec[1]]
+        dobs_multi = [dobs[1], dobs[1]]
+        std_multi  = [stdobs[1], stdobs[1]]
+        gv_m, gs_m, mf_m = eikgradient(vel0, grd, srcs_multi, recs_multi, dobs_multi, std_multi,
+                                       :gradvelandsrcloc, extraparams=ep)
+        gv_1, gs_1, mf_1 = eikgradient(vel0, grd, srcs_multi[1:1, :], recs_multi[1:1], dobs_multi[1:1], std_multi[1:1],
+                                       :gradvelandsrcloc, extraparams=ep)
+        gv_2, gs_2, mf_2 = eikgradient(vel0, grd, srcs_multi[2:2, :], recs_multi[2:2], dobs_multi[2:2], std_multi[2:2],
+                                       :gradvelandsrcloc, extraparams=ep)
+        @test gv_m ≈ (gv_1 .+ gv_2)
+        @test gs_m ≈ vcat(gs_1, gs_2)
+        @test mf_m ≈ (mf_1 + mf_2)
     end
     return
 end

@@ -379,29 +379,45 @@ end
 ####################################
 
 struct AdjointVars2D <: AbstractAdjointVars
-    idxconv::MapOrderGridFMM#2D
-    fmmord::VarsFMMOrder
-    codeDeriv::Array{Int64,2}
+    lfmm2grid::Vector{Int64}
+    grsize::NTuple{2,Int64}
+    lastcomputedtt::Base.RefValue{Int64}
+    naccinit::Base.RefValue{Int64}
+    onhpoints::Vector{Bool}
+    codeDeriv::Matrix{Int8}
+    adj_grid::Vector{Float64}
 
-    function AdjointVars2D(n1,n2)
-        idxconv = MapOrderGridFMM((n1,n2))
-        fmmord = VarsFMMOrder((n1,n2))
-        codeDeriv = zeros(Int64,n1*n2,2)
-        new(idxconv,fmmord,codeDeriv)
+    function AdjointVars2D(n1::Integer, n2::Integer)
+        npts = Int64(n1) * Int64(n2)
+        return new(zeros(Int64, npts),
+                   (Int64(n1), Int64(n2)),
+                   Ref(0),
+                   Ref(0),
+                   zeros(Bool, npts),
+                   zeros(Int8, npts, 2),
+                   zeros(Float64, npts))
     end
 end
 
 
 struct AdjointVars3D <: AbstractAdjointVars
-    idxconv::MapOrderGridFMM#3D
-    fmmord::VarsFMMOrder
-    codeDeriv::Array{Int64,2}
+    lfmm2grid::Vector{Int64}
+    grsize::NTuple{3,Int64}
+    lastcomputedtt::Base.RefValue{Int64}
+    naccinit::Base.RefValue{Int64}
+    onhpoints::Vector{Bool}
+    codeDeriv::Matrix{Int8}
+    adj_grid::Vector{Float64}
 
-    function AdjointVars3D(n1,n2,n3)
-        idxconv = MapOrderGridFMM((n1,n2,n3))
-        fmmord = VarsFMMOrder((n1,n2,n3))
-        codeDeriv = zeros(Int64,n1*n2*n3,3)
-        new(idxconv,fmmord,codeDeriv)
+    function AdjointVars3D(n1::Integer, n2::Integer, n3::Integer)
+        npts = Int64(n1) * Int64(n2) * Int64(n3)
+        return new(zeros(Int64, npts),
+                   (Int64(n1), Int64(n2), Int64(n3)),
+                   Ref(0),
+                   Ref(0),
+                   zeros(Bool, npts),
+                   zeros(Int8, npts, 3),
+                   zeros(Float64, npts))
     end
 end
 
@@ -500,9 +516,9 @@ end
 struct SrcRefinVars{M,N} <: AbstractSrcRefinVars
     downscalefactor::Int64
     ijkorigincoarse::NTuple{M,Int64}
+    grsize_window_coarse::NTuple{N,Int64}
     outijk_min::NTuple{N,Bool}
     outijk_max::NTuple{N,Bool}
-    nearneigh_oper::SparseMatrixCSC{Float64,Int64}
     nearneigh_idxcoarse::Vector{Int64}
     velcart_fine::Array{Float64,N}
 end

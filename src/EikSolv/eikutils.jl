@@ -3,59 +3,86 @@
 ###################################################
 
 ## 2D
-function cart2lin(ij::Union{SVector{2,<:Integer},MVector{2,<:Integer}},
-                  nij::NTuple{2,Integer})::Integer
-    #l = i + (j-1)*ni
-    l = ij[1] + (ij[2]-1)*nij[1]
-    return l
+@inline function cart2lin(i::Integer, j::Integer, nij::NTuple{2,Integer})::Int64
+    return Int64(i) + (Int64(j) - 1) * Int64(nij[1])
+end
+@inline function cart2lin(ij::Union{SVector{2,<:Integer},MVector{2,<:Integer},NTuple{2,Integer}},
+                          nij::NTuple{2,Integer})::Int64
+    @inbounds return Int64(ij[1]) + (Int64(ij[2]) - 1) * Int64(nij[1])
 end
 
-## 3D 
-function cart2lin(ijk::Union{SVector{3,<:Integer},MVector{3,<:Integer}},
-                  nijk::NTuple{3,Integer})::Integer
-    #l = i + ni*( (j-1)+nj*(k-1) )
-    l = ijk[1] + nijk[1]*( (ijk[2]-1)+nijk[2]*(ijk[3]-1) )
-    return l
+## 3D
+@inline function cart2lin(i::Integer, j::Integer, k::Integer, nijk::NTuple{3,Integer})::Int64
+    return Int64(i) + Int64(nijk[1]) * ((Int64(j) - 1) + Int64(nijk[2]) * (Int64(k) - 1))
+end
+@inline function cart2lin(ijk::Union{SVector{3,<:Integer},MVector{3,<:Integer},NTuple{3,Integer}},
+                          nijk::NTuple{3,Integer})::Int64
+    @inbounds return Int64(ijk[1]) + Int64(nijk[1]) * ((Int64(ijk[2]) - 1) + Int64(nijk[2]) * (Int64(ijk[3]) - 1))
 end
 
 ###################################################
 
-## 2D 
-function lin2cart!(l::Integer,nij::NTuple{2,Integer},point::MVector{2,<:Integer})
-    # point[2] = div(l-1,nij) + 1
-    # point[1] = l-(point[2]-1)*ni
-    point[2] = div(l-1,nij[1]) + 1
-    point[1] = l-(point[2]-1)*nij[1]
-    return 
+## 2D
+@inline function lin2cart!(l::Integer,nij::NTuple{2,Integer},point::MVector{2,<:Integer})
+    n1 = nij[1]
+    j0, r = divrem(l - 1, n1)
+    @inbounds point[1] = r + 1
+    @inbounds point[2] = j0 + 1
+    return
+end
+@inline function lin2cart2D(l::Int64, nij::NTuple{2,Int64})
+    j0, r = divrem(l - 1, nij[1])
+    return (r + 1, j0 + 1)
 end
 
-## 3D 
-function lin2cart!(l::Integer,nijk::NTuple{3,Integer},point::MVector{3,<:Integer})
-    # point[3] = div(l-1,ni*nj) + 1
-    # point[2] = div(l-1-(point[3]-1)*ni*nj, ni) + 1
-    # point[1] = l-(point[2]-1)*ni - (point[3]-1)*ni*nj
-    ninj = nijk[1]*nijk[2]
+## 3D
+@inline function lin2cart!(l::Integer,nijk::NTuple{3,Integer},point::MVector{3,<:Integer})
     ni = nijk[1]
-    point[3] = div(l-1,ninj) + 1
-    point[2] = div(l-1-(point[3]-1)*ninj, ni) + 1
-    point[1] = l-(point[2]-1)*ni - (point[3]-1)*ninj
-    return 
+    ninj = ni * nijk[2]
+    k0, rem_xy = divrem(l - 1, ninj)
+    j0, i0 = divrem(rem_xy, ni)
+    @inbounds point[1] = i0 + 1
+    @inbounds point[2] = j0 + 1
+    @inbounds point[3] = k0 + 1
+    return
+end
+@inline function lin2cart3D(l::Int64, nijk::NTuple{3,Int64})
+    ni = nijk[1]
+    ninj = ni * nijk[2]
+    k0, rem_xy = divrem(l - 1, ninj)
+    j0, i0 = divrem(rem_xy, ni)
+    return (i0 + 1, j0 + 1, k0 + 1)
 end
 
 #############################################################
 
-@inline function distance2points(::Union{Grid2DCart,Grid3DCart},
+@inline function distance2points(::Grid2DCart,
                                  xyz1::AbstractVector,xyz2::AbstractVector)
-    dist = sqrt( sum((xyz1 .- xyz2 ).^2) )
-    return dist
+    @inbounds begin
+        dx = xyz1[1] - xyz2[1]
+        dy = xyz1[2] - xyz2[2]
+    end
+    return sqrt(dx * dx + dy * dy)
+end
+
+@inline function distance2points(::Grid3DCart,
+                                 xyz1::AbstractVector,xyz2::AbstractVector)
+    @inbounds begin
+        dx = xyz1[1] - xyz2[1]
+        dy = xyz1[2] - xyz2[2]
+        dz = xyz1[3] - xyz2[3]
+    end
+    return sqrt(dx * dx + dy * dy + dz * dz)
 end
 
 
 @inline function distance2points(::Grid2DSphere,
                                  rθ1::AbstractVector,rθ2::AbstractVector;
                                  degrees::Bool=true)
-    r1,θ1 = rθ1
-    r2,θ2 = rθ2
+    @inbounds begin
+        r1,θ1 = rθ1[1],rθ1[2]
+        r2,θ2 = rθ2[1],rθ2[2]
+    end
     if degrees
         dist = sqrt( r1^2 + r2^2 - 2*r1*r2*cosd(θ1-θ2) )
     else
@@ -75,47 +102,45 @@ end
 ############################################################
 
 ## 2D
-function isacoarsegridnode(ij::MVector{2,<:Integer},downscalefactor::Int,
-                           ijcoarse::NTuple{2,Int64})
-    i1coarse = ijcoarse[1]
-    j1coarse = ijcoarse[2]
-    i = ij[1]
-    j = ij[2]
-    a = rem(i-1, downscalefactor) 
-    b = rem(j-1, downscalefactor) 
-    if a==b==0
-        icoa = div(i-1,downscalefactor)+i1coarse
-        jcoa = div(j-1,downscalefactor)+j1coarse
-        # @show i,j,downscalefactor,i1coarse,j1coarse
-        # @show icoa,jcoa
-        return true,MVector(icoa,jcoa)
-    else
-        return false,nothing
+@inline function isacoarsegridnode(i::Int64, j::Int64, downscalefactor::Int64,
+                                   ijcoarse::NTuple{2,Int64})
+    q1, a = divrem(i - 1, downscalefactor)
+    if a != 0
+        return false, (0, 0)
     end
-    return
+    q2, b = divrem(j - 1, downscalefactor)
+    if b != 0
+        return false, (0, 0)
+    end
+    return true, (q1 + ijcoarse[1], q2 + ijcoarse[2])
+end
+@inline function isacoarsegridnode(ij::Union{MVector{2,<:Integer},SVector{2,<:Integer}},
+                                   downscalefactor::Int,
+                                   ijcoarse::NTuple{2,Int64})
+    @inbounds return isacoarsegridnode(Int64(ij[1]), Int64(ij[2]), Int64(downscalefactor), ijcoarse)
 end
 
 ## 3D
-function isacoarsegridnode(ijk::MVector{3,<:Integer},downscalefactor::Int,
-                           ijkcoarse::NTuple{3,Int64})
-    i1coarse = ijkcoarse[1]
-    j1coarse = ijkcoarse[2]
-    k1coarse = ijkcoarse[3]
-    i = ijk[1]
-    j = ijk[2]
-    k = ijk[3]
-    a = rem(i-1, downscalefactor)
-    b = rem(j-1, downscalefactor)
-    c = rem(k-1, downscalefactor)
-    if a==b==c==0
-        icoa = div(i-1,downscalefactor)+i1coarse
-        jcoa = div(j-1,downscalefactor)+j1coarse
-        kcoa = div(k-1,downscalefactor)+k1coarse
-        return true,MVector(icoa,jcoa,kcoa)
-    else
-        return false,nothing
+@inline function isacoarsegridnode(i::Int64, j::Int64, k::Int64, downscalefactor::Int64,
+                                   ijkcoarse::NTuple{3,Int64})
+    q1, a = divrem(i - 1, downscalefactor)
+    if a != 0
+        return false, (0, 0, 0)
     end
-    return
+    q2, b = divrem(j - 1, downscalefactor)
+    if b != 0
+        return false, (0, 0, 0)
+    end
+    q3, c = divrem(k - 1, downscalefactor)
+    if c != 0
+        return false, (0, 0, 0)
+    end
+    return true, (q1 + ijkcoarse[1], q2 + ijkcoarse[2], q3 + ijkcoarse[3])
+end
+@inline function isacoarsegridnode(ijk::Union{MVector{3,<:Integer},SVector{3,<:Integer}},
+                                   downscalefactor::Int,
+                                   ijkcoarse::NTuple{3,Int64})
+    @inbounds return isacoarsegridnode(Int64(ijk[1]), Int64(ijk[2]), Int64(ijk[3]), Int64(downscalefactor), ijkcoarse)
 end
 
 
@@ -126,17 +151,9 @@ $(TYPEDSIGNATURES)
 
  Test if point is on borders of 2D domain.
 """
-function isonbord(ib::Int64,jb::Int64,n1::Int64,n2::Int64)
-    isonb1st = false
-    isonb2nd = false
-    ## check if the point is outside ranges for 1st order
-    if ib<1 || ib>n1 || jb<1 || jb>n2
-        isonb1st =  true
-    end
-    ## check if the point is outside ranges for 2nd order
-    if ib<2 || ib>n1-1 || jb<2 || jb>n2-1
-        isonb2nd =  true
-    end
+@inline function isonbord(ib::Int64,jb::Int64,n1::Int64,n2::Int64)
+    isonb1st = (ib < 1) | (ib > n1) | (jb < 1) | (jb > n2)
+    isonb2nd = (ib < 2) | (ib > n1 - 1) | (jb < 2) | (jb > n2 - 1)
     return isonb1st,isonb2nd
 end
 
@@ -147,17 +164,9 @@ $(TYPEDSIGNATURES)
 
  Test if point is on borders of a 3D domain.
 """
-function isonbord(ib::Int64,jb::Int64,kb::Int64,nx::Int64,ny::Int64,nz::Int64)
-    isonb1 = false
-    isonb2 = false
-    ## check if the point is outside ranges for 1st order
-    if ib<1 || ib>nx || jb<1 || jb>ny || kb<1 || kb>nz
-        isonb1 =  true
-    end
-    ## check if the point is outside ranges for 2nd order
-    if ib<2 || ib>nx-1 || jb<2 || jb>ny-1 || kb<2 || kb>nz-1 
-        isonb2 =  true
-    end
+@inline function isonbord(ib::Int64,jb::Int64,kb::Int64,nx::Int64,ny::Int64,nz::Int64)
+    isonb1 = (ib < 1) | (ib > nx) | (jb < 1) | (jb > ny) | (kb < 1) | (kb > nz)
+    isonb2 = (ib < 2) | (ib > nx - 1) | (jb < 2) | (jb > ny - 1) | (kb < 2) | (kb > nz - 1)
     return isonb1,isonb2
 end
 

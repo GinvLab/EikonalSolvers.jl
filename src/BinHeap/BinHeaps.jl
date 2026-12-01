@@ -1,11 +1,10 @@
-
 #
 # MIT License
 # Copyright (c) 2019 Andrea Zunino
-# 
+#
 
 #######################################################
-##               BinHeap                             ## 
+##               BinHeap                             ##
 #######################################################
 """
     Binary heaps (min/max)
@@ -29,7 +28,6 @@ export insert_minheap!,update_node_minheap!,pop_minheap!
 
 ##=============================================================
 
-
 """
 $(TYPEDEF)
 
@@ -39,12 +37,11 @@ $(TYPEDFIELDS)
 """
 struct BinHeapMax
     Nmax::Int64
-    Nh::Base.RefValue{Int64} #Int64
-    nodes::Array{Float64,1}
-    handles::Array{Int64,1}
-    idxhan::Array{Int64,1}
+    Nh::Base.RefValue{Int64}
+    nodes::Vector{Float64}
+    handles::Vector{Int64}
+    idxhan::Vector{Int64}
 end
-
 
 """
 $(TYPEDEF)
@@ -55,10 +52,10 @@ $(TYPEDFIELDS)
 """
 struct BinHeapMin
     Nmax::Int64
-    Nh::Base.RefValue{Int64} #Int64
-    nodes::Array{Float64,1}
-    handles::Array{Int64,1}
-    idxhan::Array{Int64,1}
+    Nh::Base.RefValue{Int64}
+    nodes::Vector{Float64}
+    handles::Vector{Int64}
+    idxhan::Vector{Int64}
 end
 
 ##=============================================================
@@ -66,18 +63,15 @@ end
 """
 $(TYPEDSIGNATURES)
 """
-index_parent(i::Integer) = div(i,2) 
+@inline index_parent(i::Integer) = i >> 1
 """
 $(TYPEDSIGNATURES)
 """
-index_leftchild(i::Integer) = 2*i ## shift bits???
+@inline index_leftchild(i::Integer) = i << 1
 """
 $(TYPEDSIGNATURES)
 """
-index_rightchild(i::Integer) = 2*i+1 ## shift bits???
-
-##=============================================================
-
+@inline index_rightchild(i::Integer) = (i << 1) | 1
 
 ##=============================================================
 ##            General stuff
@@ -86,40 +80,27 @@ index_rightchild(i::Integer) = 2*i+1 ## shift bits???
 """
 $(TYPEDSIGNATURES)
 """
-function swap_nodes_heap!(h::Union{BinHeapMax,BinHeapMin},p::Integer,q::Integer)
-    #                     h::{Union{BinHeapMax,BinHeapMin} means:
-    #                       call if h is either of the two types
-    # temporary copy
-    ptmp_node = h.nodes[p]
-    ptmp_handle = h.handles[p]
-    ptmp_idxhan = h.idxhan[p]
-    # swap last and first node
-    h.nodes[p] = h.nodes[q]
-    h.nodes[q] = ptmp_node
-    # swap handles too
-    h.handles[p] = h.handles[q]
-    h.handles[q] = ptmp_handle
-    # swap idx of handles too
-    h.idxhan[h.handles[p]] = p
-    h.idxhan[h.handles[q]] = q
-
-    # @show  h.handles[p],h.idxhan[p]
-    # @show  h.handles[q],h.idxhan[q]
-    return   
+@inline function swap_nodes_heap!(h::Union{BinHeapMax,BinHeapMin},p::Integer,q::Integer)
+    @inbounds begin
+        ptmp_node = h.nodes[p]
+        ptmp_handle = h.handles[p]
+        q_handle = h.handles[q]
+        h.nodes[p] = h.nodes[q]
+        h.nodes[q] = ptmp_node
+        h.handles[p] = q_handle
+        h.handles[q] = ptmp_handle
+        h.idxhan[q_handle] = p
+        h.idxhan[ptmp_handle] = q
+    end
+    return
 end
-
-##=============================================================
 
 """
 $(TYPEDSIGNATURES)
 """
-function topval_heap(h::Union{BinHeapMax,BinHeapMin})
-    return h.nodes[1],h.handles[1]
+@inline function topval_heap(h::Union{BinHeapMax,BinHeapMin})
+    @inbounds return h.nodes[1],h.handles[1]
 end
-
-##=============================================================
-
-
 
 ##=============================================================
 ##               MAX stuff
@@ -129,179 +110,161 @@ end
 $(TYPEDSIGNATURES)
 """
 function init_maxheap(Nmax::Integer)
-    ## Init the structure 
-    ## Init big arrays
     values  = zeros(Float64,Nmax)
     handles = zeros(Int64,Nmax)
-    idxhan = zeros(Int64,Nmax)
-    ## copy to avoid modifying input arrays!!
-    h = BinHeapMax(Nmax,Ref(0),values,handles,idxhan)
-    return h
+    idxhan  = zeros(Int64,Nmax)
+    return BinHeapMax(Nmax,Ref(0),values,handles,idxhan)
 end
 
-##=============================================================
+@inline function sift_up_max!(nodes::Vector{Float64},handles::Vector{Int64},idxhan::Vector{Int64},
+                              i::Int64,val::Float64,handle::Int64)
+    @inbounds while i > 1
+        p = index_parent(i)
+        pval = nodes[p]
+        if pval < val
+            phan = handles[p]
+            nodes[i] = pval
+            handles[i] = phan
+            idxhan[phan] = i
+            i = p
+        else
+            break
+        end
+    end
+    @inbounds begin
+        nodes[i] = val
+        handles[i] = handle
+        idxhan[handle] = i
+    end
+    return i
+end
+
+@inline function sift_down_max!(nodes::Vector{Float64},handles::Vector{Int64},idxhan::Vector{Int64},
+                                nh::Int64,i::Int64,val::Float64,handle::Int64)
+    @inbounds while true
+        l = index_leftchild(i)
+        if l > nh
+            break
+        end
+        r = l + 1
+        largest = i
+        largest_val = val
+        lval = nodes[l]
+        if lval > largest_val
+            largest = l
+            largest_val = lval
+        end
+        if r <= nh
+            rval = nodes[r]
+            if rval > largest_val
+                largest = r
+                largest_val = rval
+            end
+        end
+        if largest != i
+            chan = handles[largest]
+            nodes[i] = largest_val
+            handles[i] = chan
+            idxhan[chan] = i
+            i = largest
+        else
+            break
+        end
+    end
+    @inbounds begin
+        nodes[i] = val
+        handles[i] = handle
+        idxhan[handle] = i
+    end
+    return i
+end
 
 """
 $(TYPEDSIGNATURES)
 """
 function build_maxheap!(values::Array{Float64,1},Nmax::Integer,
-                        handles::Array{Int64,1} )
-
+                        handles::Array{Int64,1})
     @assert size(values,1)==size(handles,1)
-    ## Init the structure 
-    ## Nmax,Nh,nodes,handles
-    Nh=size(values,1)
-    ## Init the structure 
-    ## Init big arrays
+    Nh = size(values,1)
     values2  = zeros(Float64,Nmax)
     handles2 = zeros(Int64,Nmax)
-    idxhan2 = zeros(Int64,Nmax)
-    ## copy to avoid modifying input arrays!!
-    values2[1:Nh]  = copy(values)
-    handles2[1:Nh] = copy(handles)
-    h = BinHeapMax(Nmax,Ref(Nmax),values2,handles2,idxhan2)
-
-    ## heapify the structure
-    sta = div(h.Nh[],2)
-    for i=sta:-1:1 ## backwards
+    idxhan2  = zeros(Int64,Nmax)
+    copyto!(values2, 1, values, 1, Nh)
+    copyto!(handles2, 1, handles, 1, Nh)
+    @inbounds for i=1:Nh
+        idxhan2[handles2[i]] = i
+    end
+    h = BinHeapMax(Nmax,Ref(Nh),values2,handles2,idxhan2)
+    for i = (Nh >> 1):-1:1
         max_heapify!(h,i)
     end
-
-    ## get all the addresses of the handles
-    for i=1:h.Nh[]
-        h.idxhan[h.handles[i]] = i
-    end
-    
     return h
 end
 
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function max_heapify!(h::BinHeapMax,i::Int64)
-    ## Go DOWN the tree (max heap)...
-    # get children indices
-    l = index_leftchild(i)
-    r = index_rightchild(i)
-    ## Introduction to algorithms, p. 154
-    if (l <= h.Nh[]) && (h.nodes[l]>h.nodes[i])
-        # largest on left
-        largest = l
-    else
-        # largest on i
-        largest = i
-    end
-    if (r <= h.Nh[]) && (h.nodes[r]>h.nodes[largest])
-        # largest on right
-        largest = r
-    end
-    if largest!=i
-        # swap the nodes
-        swap_nodes_heap!(h,i,largest)
-        # keep going
-        max_heapify!(h,largest)
+@inline function max_heapify!(h::BinHeapMax,i::Int64)
+    nh = h.Nh[]
+    if i <= nh
+        @inbounds val = h.nodes[i]
+        @inbounds han = h.handles[i]
+        sift_down_max!(h.nodes, h.handles, h.idxhan, nh, i, val, han)
     end
     return
 end
 
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function update_node_maxheap!(h::BinHeapMax,val::Float64,handle::Int64)
-    ## find index of node given handle
-    # idxh = find(h.handles.==handle)
-    # @assert size(idxh,1)<=1      
-    ## faster than Julia find...
-    # idxh = 0
-    # @inbounds for l=1:h.Nh
-    #     if h.handles[l]==handle
-    #         idxh = l
-    #         break
-    #     end
-    # end
-    idxh = h.idxhan[handle]
-
-    i = idxh #[1] # from 1D array to scalar
-    h.nodes[i] = val
-
-    # GO UP THE TREE: compare with parents...
-    while (i>1) && (h.nodes[index_parent(i)]<h.nodes[i])
-        ## swap node with parent
-        swap_nodes_heap!(h,i,index_parent(i))
-        i = index_parent(i)
-    end
-
-    # GO DOWN THE TREE: compare with children...
-    if i<h.Nh[]
-        max_heapify!(h,i)
+@inline function update_node_maxheap!(h::BinHeapMax,val::Float64,handle::Int64)
+    @inbounds i = h.idxhan[handle]
+    @inbounds oldval = h.nodes[i]
+    if val > oldval
+        sift_up_max!(h.nodes, h.handles, h.idxhan, i, val, handle)
+    elseif val < oldval
+        nh = h.Nh[]
+        if i < nh
+            sift_down_max!(h.nodes, h.handles, h.idxhan, nh, i, val, handle)
+        else
+            @inbounds h.nodes[i] = val
+        end
     end
     return
 end
 
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function insert_maxheap!(h::BinHeapMax,val::Float64,handle::Int64)
-    ## Go UP the tree (max heap) from the bottom...
-    # extend heap
-    @assert h.Nmax>h.Nh[]
-    ## IMPORTANT: make sure handle is unique
-    ## commented because slows things down
-    #   @assert ~(handle in h.handles[1:h.Nh])
-    # resize
-    h.Nh[] = h.Nh[]+1
-    # add the new node at the bottom
-    h.nodes[h.Nh[]] = val
-    h.handles[h.Nh[]] = handle # set handle too
-    h.idxhan[handle] = h.Nh[] # set idx of handle too
-
-    # start from bottom right leaf
-    i = h.Nh[]
-    # compare with parents...
-    while (i>1) && (h.nodes[index_parent(i)]<h.nodes[i])
-        ## swap node with parent
-        swap_nodes_heap!(h,i,index_parent(i))
-        i = index_parent(i)
-    end
+@inline function insert_maxheap!(h::BinHeapMax,val::Float64,handle::Int64)
+    nh = h.Nh[] + 1
+    @assert h.Nmax >= nh
+    h.Nh[] = nh
+    sift_up_max!(h.nodes, h.handles, h.idxhan, nh, val, handle)
     return
 end
 
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function pop_maxheap!(h::BinHeapMax)
-    # save handle and values of top to return them
-    poppedtophandle = h.handles[1]
-    poppedval = h.nodes[1]
-    # move last elem to top
-    h.nodes[1] = h.nodes[h.Nh[]]
-    h.handles[1] = h.handles[h.Nh[]]
-    h.idxhan[h.handles[h.Nh[]]] = 1 # set idx of handle too
-    ## set out of Nh[] nodes to 0
-    h.nodes[h.Nh[]] = 0.0
-    h.handles[h.Nh[]] = 0
-    ## set to 0 the address of the REMOVED node (poppedtophandle)
-    h.idxhan[poppedtophandle] = 0
-    # shorten heap
-    h.Nh[] = h.Nh[]-1
-    # swap the root [1] with largest child, and so on...
-    max_heapify!(h,1)
+@inline function pop_maxheap!(h::BinHeapMax)
+    nh = h.Nh[]
+    @inbounds begin
+        poppedtophandle = h.handles[1]
+        poppedval = h.nodes[1]
+        last_val = h.nodes[nh]
+        last_han = h.handles[nh]
+        h.nodes[nh] = 0.0
+        h.handles[nh] = 0
+        h.idxhan[poppedtophandle] = 0
+    end
+    nh_new = nh - 1
+    h.Nh[] = nh_new
+    if nh_new >= 1
+        sift_down_max!(h.nodes, h.handles, h.idxhan, nh_new, 1, last_val, last_han)
+    end
     return poppedtophandle,poppedval
 end
-
-##=============================================================
-
-
-
-
 
 ##=============================================================
 ##               MIN stuff
@@ -311,182 +274,159 @@ end
 $(TYPEDSIGNATURES)
 """
 function init_minheap(Nmax::Integer)
-    ## Init big arrays
     values  = zeros(Float64,Nmax)
     handles = zeros(Int64,Nmax)
     idxhan  = zeros(Int64,Nmax)
-    ## copy to avoid modifying input arrays!!
-    h = BinHeapMin(Nmax,Ref(0),values,handles,idxhan)
-    return h
+    return BinHeapMin(Nmax,Ref(0),values,handles,idxhan)
 end
 
-##=============================================================
+@inline function sift_up_min!(nodes::Vector{Float64},handles::Vector{Int64},idxhan::Vector{Int64},
+                              i::Int64,val::Float64,handle::Int64)
+    @inbounds while i > 1
+        p = index_parent(i)
+        pval = nodes[p]
+        if pval > val
+            phan = handles[p]
+            nodes[i] = pval
+            handles[i] = phan
+            idxhan[phan] = i
+            i = p
+        else
+            break
+        end
+    end
+    @inbounds begin
+        nodes[i] = val
+        handles[i] = handle
+        idxhan[handle] = i
+    end
+    return i
+end
+
+@inline function sift_down_min!(nodes::Vector{Float64},handles::Vector{Int64},idxhan::Vector{Int64},
+                                nh::Int64,i::Int64,val::Float64,handle::Int64)
+    @inbounds while true
+        l = index_leftchild(i)
+        if l > nh
+            break
+        end
+        r = l + 1
+        smallest = i
+        smallest_val = val
+        lval = nodes[l]
+        if lval < smallest_val
+            smallest = l
+            smallest_val = lval
+        end
+        if r <= nh
+            rval = nodes[r]
+            if rval < smallest_val
+                smallest = r
+                smallest_val = rval
+            end
+        end
+        if smallest != i
+            chan = handles[smallest]
+            nodes[i] = smallest_val
+            handles[i] = chan
+            idxhan[chan] = i
+            i = smallest
+        else
+            break
+        end
+    end
+    @inbounds begin
+        nodes[i] = val
+        handles[i] = handle
+        idxhan[handle] = i
+    end
+    return i
+end
 
 """
 $(TYPEDSIGNATURES)
 """
 function build_minheap!(values::Array{Float64,1},Nmax::Integer,
                         handles::Array{Int64,1})
-    
     @assert size(values,1)==size(handles,1)
-    ## Init the structure 
-    ## Nmax,Nh,nodes,handles
-    Nh=size(values,1)
-    ## Init big arrays
-    ##Array{Float64}(0),10,Array{Int64}(0)
+    Nh = size(values,1)
     values2  = zeros(Float64,Nmax)
     handles2 = zeros(Int64,Nmax)
     idxhan2  = zeros(Int64,Nmax)
-    
-    ## copy to avoid modifying input arrays!!
-    values2[1:Nh]  = copy(values)
-    handles2[1:Nh] = copy(handles)
+    copyto!(values2, 1, values, 1, Nh)
+    copyto!(handles2, 1, handles, 1, Nh)
+    @inbounds for i=1:Nh
+        idxhan2[handles2[i]] = i
+    end
     h = BinHeapMin(Nmax,Ref(Nh),values2,handles2,idxhan2)
-
-    ## heapify the structure
-    sta = div(h.Nh[],2)
-    for i=sta:-1:1 ## backwards
+    for i = (Nh >> 1):-1:1
         min_heapify!(h,i)
     end
-
-    ## get all the addresses of the handles
-    for i=1:h.Nh[]
-        h.idxhan[h.handle[i]] = i
-    end
-   
     return h
 end
 
-##=============================================================
-
-function min_heapify!(h::BinHeapMin,i::Int64)
-    ## Go DOWN the tree (min heap)...
-    # get children indices
-    l = index_leftchild(i)
-    r = index_rightchild(i)
-    ## Introduction to algorithms, p. 154
-    if (l <= h.Nh[]) && (h.nodes[l]<h.nodes[i])
-        # smallest on left
-        smallest = l
-    else
-        # smallest on i
-        smallest = i
-    end
-    if (r <= h.Nh[]) && (h.nodes[r]<h.nodes[smallest])
-        # smallest on right
-        smallest = r
-    end
-    if smallest!=i
-        # swap the nodes
-        swap_nodes_heap!(h,i,smallest)
-        # keep going
-        min_heapify!(h,smallest)
+@inline function min_heapify!(h::BinHeapMin,i::Int64)
+    nh = h.Nh[]
+    if i <= nh
+        @inbounds val = h.nodes[i]
+        @inbounds han = h.handles[i]
+        sift_down_min!(h.nodes, h.handles, h.idxhan, nh, i, val, han)
     end
     return
 end
 
-
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function update_node_minheap!(h::BinHeapMin,val::Float64,handle::Int64)
-    ## find index of node given handle
-    ## faster than Julia findfirst ??
-    
-    # ## print(" find handle, h.Nh[] = $(h.Nh[]), time ")
-    # idxh = 0
-    #  for l=1:h.Nh[]
-    #     if h.handles[l]==handle
-    #         idxh = l
-    #         break
-    #     end
-    # end
-    
-    idxh = h.idxhan[handle]
-
-    # @show idxh,idxh2
-    # @assert idxh==idxh2
-
-    # print(" findfirst-julia  handle, h.Nh[] = $(h.Nh[]), time ")
-    # @time idxh2 = findfirst(x->x==handle,h.handles)   
-    ##@assert size(idxh,1)<=1
-    i = idxh #[1] ## from 1D array to scalar
-    h.nodes[i] = val
-    
-    # GO UP THE TREE: compare with parents...
-    while (i>1) && (h.nodes[index_parent(i)]>h.nodes[i])
-        ## swap node with parent
-        swap_nodes_heap!(h,i,index_parent(i))
-        i = index_parent(i)
-    end
-
-    # GO DOWN THE TREE: compare with children...
-    if i<h.Nh[]
-        min_heapify!(h,i)
+@inline function update_node_minheap!(h::BinHeapMin,val::Float64,handle::Int64)
+    @inbounds i = h.idxhan[handle]
+    @inbounds oldval = h.nodes[i]
+    if val < oldval
+        sift_up_min!(h.nodes, h.handles, h.idxhan, i, val, handle)
+    elseif val > oldval
+        nh = h.Nh[]
+        if i < nh
+            sift_down_min!(h.nodes, h.handles, h.idxhan, nh, i, val, handle)
+        else
+            @inbounds h.nodes[i] = val
+        end
     end
     return
 end
 
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function insert_minheap!(h::BinHeapMin,val::Float64,handle::Int64)
-    ## Go UP the tree (min heap) from the bottom...
-    # extend heap
-    @assert h.Nmax>h.Nh[]
-    ## IMPORTANT: make sure handle is unique
-    ## commented because slows things down
-    #   @assert ~(handle in h.handles[1:h.Nh[]])
-    # resize
-    h.Nh[] = h.Nh[]+1
-    # add the new node at the bottom
-    h.nodes[h.Nh[]] = val
-    h.handles[h.Nh[]] = handle # set handle too
-    h.idxhan[handle] = h.Nh[] # set idx of handle too
-    
-    # start from bottom right leaf
-    i = h.Nh[]
-    # compare with parents...
-    while (i>1) && (h.nodes[index_parent(i)]>h.nodes[i])
-        ## swap node with parent
-        swap_nodes_heap!(h,i,index_parent(i))
-        i = index_parent(i)
-    end
+@inline function insert_minheap!(h::BinHeapMin,val::Float64,handle::Int64)
+    nh = h.Nh[] + 1
+    @assert h.Nmax >= nh
+    h.Nh[] = nh
+    sift_up_min!(h.nodes, h.handles, h.idxhan, nh, val, handle)
     return
 end
 
-##=============================================================
-
 """
 $(TYPEDSIGNATURES)
 """
-function pop_minheap!(h::BinHeapMin)
-    # save handle and values of top to return them
-    poppedtophandle = h.handles[1]
-    poppedval = h.nodes[1]
-    # move last elem to top
-    h.nodes[1] = h.nodes[h.Nh[]]
-    h.handles[1] = h.handles[h.Nh[]]
-    h.idxhan[h.handles[h.Nh[]]] = 1 # set idx of handle too    
-    ## set out of Nh[] nodes to 0
-    h.nodes[h.Nh[]] = 0.0
-    h.handles[h.Nh[]] = 0
-    ## set to 0 the address of the REMOVED node (poppedtophandle)
-    h.idxhan[poppedtophandle] = 0 
-    # shorten heap
-    h.Nh[] = h.Nh[]-1
-    # swap the root [1] with largest child, and so on...
-    min_heapify!(h,1)
+@inline function pop_minheap!(h::BinHeapMin)
+    nh = h.Nh[]
+    @inbounds begin
+        poppedtophandle = h.handles[1]
+        poppedval = h.nodes[1]
+        last_val = h.nodes[nh]
+        last_han = h.handles[nh]
+        h.nodes[nh] = 0.0
+        h.handles[nh] = 0
+        h.idxhan[poppedtophandle] = 0
+    end
+    nh_new = nh - 1
+    h.Nh[] = nh_new
+    if nh_new >= 1
+        sift_down_min!(h.nodes, h.handles, h.idxhan, nh_new, 1, last_val, last_han)
+    end
     return poppedtophandle,poppedval
 end
-
-##=============================================================
 
 #########################################################
 end # end module                                       ##
 #########################################################
-
