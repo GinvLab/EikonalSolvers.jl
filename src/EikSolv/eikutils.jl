@@ -83,20 +83,30 @@ end
         r1,θ1 = rθ1[1],rθ1[2]
         r2,θ2 = rθ2[1],rθ2[2]
     end
-    if degrees
-        dist = sqrt( r1^2 + r2^2 - 2*r1*r2*cosd(θ1-θ2) )
-    else
-        dist = sqrt( r1^2 + r2^2 - 2*r1*r2*cos(θ1-θ2) )
-    end
-    return dist
+    dr = r1 - r2
+    s_half = degrees ? sind(0.5*(θ1 - θ2)) : sin(0.5*(θ1 - θ2))
+    return sqrt(dr*dr + 4.0*r1*r2*(s_half*s_half))
 end
 
 
 @inline function distance2points(::Grid3DSphere,
                                  rθφ1::AbstractVector,rθφ2::AbstractVector;
                                  degrees::Bool=true)
-
-    error("sphericaldistance(): not yet implemented.")
+    @inbounds begin
+        r1,θ1,φ1 = rθφ1[1],rθφ1[2],rθφ1[3]
+        r2,θ2,φ2 = rθφ2[1],rθφ2[2],rθφ2[3]
+    end
+    dr = r1 - r2
+    if degrees
+        s_dθ = sind(0.5*(θ1 - θ2))
+        s_dφ = sind(0.5*(φ1 - φ2))
+        hav = s_dθ*s_dθ + sind(θ1)*sind(θ2)*(s_dφ*s_dφ)
+    else
+        s_dθ = sin(0.5*(θ1 - θ2))
+        s_dφ = sin(0.5*(φ1 - φ2))
+        hav = s_dθ*s_dθ + sin(θ1)*sin(θ2)*(s_dφ*s_dφ)
+    end
+    return sqrt(dr*dr + 4.0*r1*r2*hav)
 end
 
 ############################################################
@@ -207,8 +217,8 @@ $(TYPEDSIGNATURES)
 
 Ray tracing utility. Given a traveltime grid and source and receiver positions, trace the rays.
 """
-function tracerays(grd::AbstractGridEik,ttime::Vector{Array{T}},
-                   coordsrc::Array{T,2},coordrec::Vector{Array{T,2}};
+function tracerays(grd::AbstractGridEik,ttime::AbstractVector{<:Array{T}},
+                   coordsrc::AbstractMatrix{T},coordrec::AbstractVector{<:AbstractMatrix{T}};
                    steplen::Real=0.01) where T
     
     nsrc = size(coordsrc,1)
@@ -249,11 +259,17 @@ function tracerays_singlesrc(grd::AbstractGridEik,ttime::Array{Float64,N},
     elseif typeof(grd)==Grid2DSphere
         Ndim = 2
         itp = scale(interpolate(ttime,BSpline(Cubic())),grd.r,grd.θ)
-        rstep = steplen 
-        thrdist = grd.Δr*sqrt(2)
+        rstep = steplen * grd.Δr
+        thrdist = max(grd.Δr, grd.r[1]*deg2rad(grd.Δθ)) * sqrt(2)
+
+    elseif typeof(grd)==Grid3DSphere
+        Ndim = 3
+        itp = scale(interpolate(ttime,BSpline(Cubic())),grd.r,grd.θ,grd.φ)
+        rstep = steplen * grd.Δr
+        thrdist = max(grd.Δr, grd.r[1]*deg2rad(grd.Δθ)) * sqrt(2)
 
     else
-        error("tracerays_singlesrc(): ray tracing for spherical grids not yet implemented.")
+        error("tracerays_singlesrc(): unsupported grid type $(typeof(grd)).")
     end
 
     Nrec = size(coordrec,1)
@@ -289,33 +305,61 @@ function tracerays_singlesrc(grd::AbstractGridEik,ttime::Array{Float64,N},
 
             elseif typeof(grd)==Grid2DSphere
                 rcur = raypath[s,1]
-                # need radiants for the conversion
-                θcur = deg2rad(raypath[s,2])
+                θdeg = raypath[s,2]
+                sθ, cθ = sincosd(θdeg)
 
-                # transform the gradient into Cartesian coordinates considering the
-                #   unit vectors in polar coordinates
-                dfdx = cos(θcur) * gradT[1] - 1/rcur * sin(θcur) * rad2deg(gradT[2]) # weird but it's rad2deg...
-                dfdy = sin(θcur) * gradT[1] + 1/rcur * cos(θcur) * rad2deg(gradT[2])
-                gradTcart = [dfdx, dfdy] 
-                # normalise the gradient
-                normgradTcart = gradTcart ./ sqrt(sum((gradTcart).^2))
-                # convert to Cartesian for vector subtraction
-                point_cart = polardeg2cartesian(raypath[s,1],raypath[s,2])
-                ## compute the new pointn
-                newpt_cart = point_cart .- rstep .* normgradTcart
-                # convert back to polar coordinates
-                newpt = collect(cartesian2polardeg(newpt_cart[1],newpt_cart[2]))
+                gr = gradT[1]
+                gθ = rad2deg(gradT[2]) / rcur
+                dfdx = cθ * gr - sθ * gθ
+                dfdy = sθ * gr + cθ * gθ
+                ng = sqrt(dfdx^2 + dfdy^2)
+                xc, yc = polardeg2cartesian(rcur, θdeg)
+                xn = xc - rstep * (dfdx / ng)
+                yn = yc - rstep * (dfdy / ng)
+                rn, θn = cartesian2polardeg(xn, yn)
+                if θn < grd.cooinit[2] && (θn + 360.0) <= grd.cooend[2]
+                    θn += 360.0
+                end
+                newpt = SVector(rn, θn)
+
+            elseif typeof(grd)==Grid3DSphere
+                rcur = raypath[s,1]
+                θdeg = raypath[s,2]
+                φdeg = raypath[s,3]
+                sθ, cθ = sincosd(θdeg)
+                sφ, cφ = sincosd(φdeg)
+
+                gr = gradT[1]
+                gθ = rad2deg(gradT[2]) / rcur
+                gφ = rad2deg(gradT[3]) / (rcur * sθ)
+
+                # Convert orthonormal spherical gradient (gr, gθ, gφ) to Cartesian (dfdx, dfdy, dfdz)
+                dfdx = (sθ * cφ) * gr + (cθ * cφ) * gθ - sφ * gφ
+                dfdy = (sθ * sφ) * gr + (cθ * sφ) * gθ + cφ * gφ
+                dfdz = cθ * gr - sθ * gθ
+                ng = sqrt(dfdx^2 + dfdy^2 + dfdz^2)
+
+                xc, yc, zc = sphericaldeg2cartesian(rcur, θdeg, φdeg)
+                xn = xc - rstep * (dfdx / ng)
+                yn = yc - rstep * (dfdy / ng)
+                zn = zc - rstep * (dfdz / ng)
+                rn, θn, φn = cartesian2sphericaldeg(xn, yn, zn)
+                if φn < grd.cooinit[3] && (φn + 360.0) <= grd.cooend[3]
+                    φn += 360.0
+                end
+                newpt = SVector(rn, θn, φn)
             end
 
-      
-            ## If the newpt is outside the domain...
+            ## Clamp newpt inside the domain
+            newpt_m = MVector{Ndim,Float64}(newpt)
             for d=1:Ndim
-                if newpt[d] < grd.cooinit[d]
-                    newpt[d] = grd.cooinit[d]
-                elseif newpt[d] > grd.cooend[d]
-                    newpt[d] = grd.cooend[d]
+                if newpt_m[d] < grd.cooinit[d]
+                    newpt_m[d] = grd.cooinit[d]
+                elseif newpt_m[d] > grd.cooend[d]
+                    newpt_m[d] = grd.cooend[d]
                 end
             end
+            newpt = newpt_m
                         
             ## if the array is not big enough, re-allocate
             if s>=size(raypath,1)            

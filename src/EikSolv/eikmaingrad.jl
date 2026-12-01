@@ -394,6 +394,57 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
     return nothing
 end
 
+function solve_adjoint_grid!(adj_grid::Vector{Float64},
+                             ttime::Array{Float64,3},
+                             status::Array{UInt8,3},
+                             adjvars::AdjointVars3D,
+                             grd::Grid3DSphere)
+    nr, nθ, _ = grd.grsize
+    nr_nθ = nr * nθ
+    inv_dr = 1.0 / grd.Δr
+    dθ_rad = deg2rad(grd.Δθ)
+    dφ_rad = deg2rad(grd.Δφ)
+    lfmm2grid = adjvars.lfmm2grid
+    codeDeriv = adjvars.codeDeriv
+    nstart = adjvars.lastcomputedtt[]
+    nstop  = adjvars.naccinit[] + 1
+
+    @inbounds for fmm_idx = nstart:-1:nstop
+        m = lfmm2grid[fmm_idx]
+        st_m = status[m]
+        _, rem_rθ = divrem(m - 1, nr_nθ)
+        j0, i0 = divrem(rem_rθ, nr)
+        ri = grd.r[i0 + 1]
+        inv_darc_θ = 1.0 / (ri * dθ_rad)
+        inv_darc_φ = 1.0 / (ri * sind(grd.θ[j0 + 1]) * dφ_rad)
+
+        dx0, ix1, wx1, ix2, wx2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr)
+        dy0, iy1, wy1, iy2, wy2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, nr, inv_darc_θ)
+        dz0, iz1, wz1, iz2, wz2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, nr_nθ, inv_darc_φ)
+        λ_m = adj_grid[m] / (dx0 + dy0 + dz0)
+        adj_grid[m] = λ_m
+        if ix1 != 0
+            adj_grid[ix1] -= wx1 * λ_m
+            if ix2 != 0
+                adj_grid[ix2] -= wx2 * λ_m
+            end
+        end
+        if iy1 != 0
+            adj_grid[iy1] -= wy1 * λ_m
+            if iy2 != 0
+                adj_grid[iy2] -= wy2 * λ_m
+            end
+        end
+        if iz1 != 0
+            adj_grid[iz1] -= wz1 * λ_m
+            if iz2 != 0
+                adj_grid[iz2] -= wz2 * λ_m
+            end
+        end
+    end
+    return nothing
+end
+
 ##############################################################################
 
 function calcgrads_singlesrc!(gradvel1::Array{Float64,N},
@@ -699,8 +750,37 @@ end
             rpt, θpt = rθpt[1], rθpt[2]
             rsrc, θsrc = rθsrc[1], rθsrc[2]
             Δθ = θpt - θsrc
-            dd_dsr[1] = (rsrc - rpt * cosd(Δθ)) / dist
+            s_half = sind(0.5 * Δθ)
+            dd_dsr[1] = ((rsrc - rpt) + 2.0 * rpt * (s_half * s_half)) / dist
             dd_dsr[2] = -(rpt * rsrc * sind(Δθ) * (π / 180.0)) / dist
+        end
+    end
+    return nothing
+end
+
+@inline function partderivdist_srcpos!(dd_dsr::AbstractVector{Float64},
+                                       ::Grid3DSphere,
+                                       rθφpt::AbstractVector,
+                                       rθφsrc::AbstractVector,
+                                       dist::Float64)
+    if dist == 0.0
+        fill!(dd_dsr, 0.0)
+    else
+        @inbounds begin
+            rpt, θpt, φpt     = rθφpt[1], rθφpt[2], rθφpt[3]
+            rsrc, θsrc, φsrc  = rθφsrc[1], rθφsrc[2], rθφsrc[3]
+            Δθ = θpt - θsrc
+            Δφ = φpt - φsrc
+            s_dθ = sind(0.5 * Δθ)
+            s_dφ = sind(0.5 * Δφ)
+            sθp, _   = sincosd(θpt)
+            sθs, cθs = sincosd(θsrc)
+            hav = s_dθ * s_dθ + sθp * sθs * (s_dφ * s_dφ)
+            deg_scale = (rpt * rsrc * (π / 180.0)) / dist
+
+            dd_dsr[1] = ((rsrc - rpt) + 2.0 * rpt * hav) / dist
+            dd_dsr[2] = -deg_scale * (sind(Δθ) - 2.0 * sθp * cθs * (s_dφ * s_dφ))
+            dd_dsr[3] = -deg_scale * (sθp * sθs * sind(Δφ))
         end
     end
     return nothing

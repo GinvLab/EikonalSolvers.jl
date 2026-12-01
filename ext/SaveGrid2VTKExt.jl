@@ -148,8 +148,7 @@ function EikonalSolvers.savemodelvtk(flname::String,grd::Grid2DSphere,datadict::
     
     Δr = grd.Δr
     Δθ = grd.Δθ
-    nr = grd.nr
-    nθ = grd.nθ
+    nr, nθ = grd.grsize
 
     ######################################
     ### VTK file
@@ -256,10 +255,8 @@ function EikonalSolvers.savemodelvtk(flname::String,grd::Grid3DSphere,datadict::
     
     Δr = grd.Δr
     Δθ = grd.Δθ
-    Δφ = grd.Δφ 
-    nr = grd.nr
-    nθ = grd.nθ
-    nφ = grd.nφ
+    Δφ = grd.Δφ
+    nr, nθ, nφ = grd.grsize
 
     ######################################
     ### VTK file
@@ -340,7 +337,7 @@ function EikonalSolvers.savemodelvtk(flname::String,grd::Grid3DSphere,datadict::
                     xyz[2,ir,iθ+1,iφ] = (grd.r[ir]-grd.Δr/2) * sind(grd.θ[iθ]+grd.Δθ/2) * sind(grd.φ[iφ]-grd.Δφ/2)
                     xyz[3,ir,iθ+1,iφ] = (grd.r[ir]-grd.Δr/2) * cosd(grd.θ[iθ]+grd.Δθ/2)
                 end
-                if ir==nr && ir==nr # corner point
+                if ir==nr && iθ==nθ # corner point
                     xyz[1,ir+1,iθ+1,iφ] = (grd.r[ir]+grd.Δr/2) * sind(grd.θ[iθ]+grd.Δθ/2) * cosd(grd.φ[iφ]-grd.Δφ/2) 
                     xyz[2,ir+1,iθ+1,iφ] = (grd.r[ir]+grd.Δr/2) * sind(grd.θ[iθ]+grd.Δθ/2) * sind(grd.φ[iφ]-grd.Δφ/2)
                     xyz[3,ir+1,iθ+1,iφ] = (grd.r[ir]+grd.Δr/2) * cosd(grd.θ[iθ]+grd.Δθ/2)

@@ -10,7 +10,7 @@ using LinearAlgebra
 # get all the functions
 include("test_cartesian_2D.jl")
 include("test_cartesian_3D.jl")
-#include("test_spherical.jl")
+include("test_spherical.jl")
 
 
 
@@ -52,5 +52,19 @@ end
 end
 @testset "Gradients for source on grid point [3D Cart. coord.]" begin
     test_grad_ongrid_3D()
+end
+
+# Spherical 2D & 3D
+@testset "Eikonal & ray tracing vs. analytical const. vel. [2D Spherical]" begin
+    test_fwdtt_2Dsphere_constvel()
+end
+@testset "Gradients (vel & src loc, on/off grid) vs. FD [2D Spherical]" begin
+    test_grad_2Dsphere()
+end
+@testset "Eikonal & ray tracing vs. analytical const. vel. [3D Spherical]" begin
+    test_fwdtt_3Dsphere_constvel()
+end
+@testset "Gradients (vel & src loc, on/off grid) vs. FD [3D Spherical]" begin
+    test_grad_3Dsphere()
 end
 

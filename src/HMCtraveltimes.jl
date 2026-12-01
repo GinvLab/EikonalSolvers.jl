@@ -36,7 +36,7 @@ $(TYPEDEF)
 $(TYPEDFIELDS)
 """
 Base.@kwdef struct EikonalProbVel
-    grd::Union{Grid2DCart,Grid3DCart}
+    grd::EikonalSolvers.AbstractGridEik
     dobs::Vector{Vector{Float64}}
     stdobs::Vector{Vector{Float64}}
     coordsrc::Array{Float64,2}
@@ -124,11 +124,11 @@ $(TYPEDEF)
 $(TYPEDFIELDS)
 """
 Base.@kwdef struct EikonalProbSrcLoc
-    grd::Union{Grid2DCart,Grid3DCart}
+    grd::EikonalSolvers.AbstractGridEik
     dobs::Vector{Vector{Float64}}
     stdobs::Vector{Vector{Float64}}
     coordrec::Vector{Array{Float64,2}}
-    velmod::Array{Float64,2}
+    velmod::Array{Float64}
     whichgrad::Symbol
     extraparams::Union{ExtraParams,Nothing}=nothing
 end
@@ -197,7 +197,7 @@ $(TYPEDEF)
 $(TYPEDFIELDS)
 """
 Base.@kwdef struct EikonalProbVelAndSrcLoc
-    grd::Union{Grid2DCart,Grid3DCart}
+    grd::EikonalSolvers.AbstractGridEik
     dobs::Vector{Vector{Float64}}
     stdobs::Vector{Vector{Float64}}
     coordrec::Vector{Array{Float64,2}}

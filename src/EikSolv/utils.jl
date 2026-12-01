@@ -270,10 +270,17 @@ end
 ########################################################################
 
 @inline function sphericaldeg2cartesian(r::Real,θ::Real,φ::Real)
-    x = r * sind(θ) * cosd(φ) 
+    x = r * sind(θ) * cosd(φ)
     y = r * sind(θ) * sind(φ)
     z = r * cosd(θ)
     return x,y,z
+end
+
+@inline function cartesian2sphericaldeg(x::Real,y::Real,z::Real)
+    r = sqrt(x^2 + y^2 + z^2)
+    θ = r == 0 ? 0.0 : acosd(clamp(z / r, -1.0, 1.0))
+    φ = atand(y, x)
+    return r,θ,φ
 end
 
 @inline function polardeg2cartesian(r::Real,θ::Real)

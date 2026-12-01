@@ -141,18 +141,13 @@ struct Grid2DSphere <: AbstractGridEik2D
 
     function Grid2DSphere(; Δr::Float64,Δθ::Float64,cooinit::NTuple{2,Float64},
                           grsize::NTuple{2,Int64} )
-        @assert cooinit[1]>=0.0
+        @assert cooinit[1]>0.0
         @assert Δr>0.0
         @assert Δθ>0.0
         @assert all(grsize.>0)
-        r = range(start=cooinit[1],step=Δr,length=grsize[1]) 
-        θ = range(start=cooinit[2],step=Δθ,length=grsize[2]) 
-        ## limit to 180 degrees for now...
-        @assert all(0.0.<=θ.<=180.0)
-        # ## now convert everything to radians
-        # println("Grid2DSphere(): converting θ to radians")
-        # θ .= deg2rad(θ)
-        # Δθ = deg2rad(Δθ)
+        r = range(start=cooinit[1],step=Δr,length=grsize[1])
+        θ = range(start=cooinit[2],step=Δθ,length=grsize[2])
+        @assert (0.0 <= θ[1]) && (θ[end] <= 360.0)
         new(Δr,Δθ,cooinit,(r[end],θ[end]),grsize,r,θ)
     end
 end
@@ -202,18 +197,16 @@ struct Grid3DSphere <: AbstractGridEik3D
     function Grid3DSphere(; Δr::Float64,Δθ::Float64,Δφ::Float64,cooinit::NTuple{3,Float64},
                           grsize::NTuple{3,Int64})
         @assert cooinit[1]>0.0
+        @assert Δr>0.0
+        @assert Δθ>0.0
+        @assert Δφ>0.0
         @assert all(grsize.>0)
-        r = range(start=cooinit[1],step=Δr,length=grsize[1]) #[rinit+Δr*(i-1) for i =1:nr]
-        θ = range(start=cooinit[2],step=Δθ,length=grsize[2]) #[θinit+Δθ*(i-1) for i =1:nθ]
-        φ = range(start=cooinit[3],step=Δφ,length=grsize[3]) #[φinit+Δφ*(i-1) for i =1:nφ]
-        ## exclude the poles... sin(θ) -> sin(0) or sin(180) = 0  -> leads to division by zero
-        @assert all(5.0.<=θ.<=175.0)
-        ## limit to 180 degrees for now...
-        @assert all(0.0.<=φ.<=180.0)
-        # ## now convert everything to radians
-        # println("Grid2DSphere(): converting θ to radians")
-        # θ .= deg2rad(θ)
-        # Δθ = deg2rad(Δθ)
+        r = range(start=cooinit[1],step=Δr,length=grsize[1])
+        θ = range(start=cooinit[2],step=Δθ,length=grsize[2])
+        φ = range(start=cooinit[3],step=Δφ,length=grsize[3])
+        ## exclude the poles (θ = 0° or 180°) where sin(θ) == 0 leads to division by zero
+        @assert (0.0 < θ[1]) && (θ[end] < 180.0)
+        @assert (-180.0 <= φ[1]) && (φ[end] <= 360.0)
         new(Δr,Δθ,Δφ,cooinit,(r[end],θ[end],φ[end]),grsize,r,θ,φ)
     end
 end

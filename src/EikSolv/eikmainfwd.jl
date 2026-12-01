@@ -759,7 +759,13 @@ function createfinegrid(grd::G,xyzsrc::AbstractVector{Float64},
         dθ = grd.Δθ / downscalefactor
         grdfine = Grid2DSphere(Δr=dr, Δθ=dθ, grsize=grsize_fine, cooinit=(rinit, θinit))
     elseif grd isa Grid3DSphere
-        error("createfinegrid(): spherical coordinates in 3D still work in progress...")
+        rinit = grd.r[ijk1coarse[1]]
+        θinit = grd.θ[ijk1coarse[2]]
+        φinit = grd.φ[ijk1coarse[3]]
+        dr = grd.Δr / downscalefactor
+        dθ = grd.Δθ / downscalefactor
+        dφ = grd.Δφ / downscalefactor
+        grdfine = Grid3DSphere(Δr=dr, Δθ=dθ, Δφ=dφ, grsize=grsize_fine, cooinit=(rinit, θinit, φinit))
     end
 
     srcrefvars = SrcRefinVars(downscalefactor,
@@ -903,8 +909,8 @@ function sourceboxloctt!(fmmvars::F,vel::Array{Float64,N},srcpos::AbstractVector
     end
     if any(issrchalfway)
         whichdir = findall(issrchalfway)
-        srcshift = 1e-4 * minimum(gridspac)
-        @warn "sourceboxloctt(): Shifting the source position along dimension(s) $(whichdir) by ~$(round(srcshift,sigdigits=3)) [1e-4*grd.hgrid] "
+        shifts = [round(halfway_factors[d] * gridspac[d], sigdigits=3) for d in whichdir]
+        @warn "sourceboxloctt(): Shifting the source position along dimension(s) $(whichdir) by $(shifts) [~1e-4*gridspac] "
     end
 
     ijkcorn, i_near, is_buffered = findenclosingbox_with_meta(grd, eff_srcpos)

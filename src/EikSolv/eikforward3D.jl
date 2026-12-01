@@ -103,13 +103,17 @@ end
 
 ###########################################################################
 
-@inline _local_dh3D(grd::Grid3DCart, i::Int64)   = SVector(grd.hgrid, grd.hgrid, grd.hgrid)
-@inline _local_dh3D(grd::Grid3DSphere, i::Int64) = @inbounds SVector(grd.Δr, grd.r[i]*deg2rad(grd.Δθ), grd.r[i]*deg2rad(grd.Δφ))
+@inline _local_dh3D(grd::Grid3DCart, i::Int64, j::Int64)   = SVector(grd.hgrid, grd.hgrid, grd.hgrid)
+@inline _local_dh3D(grd::Grid3DSphere, i::Int64, j::Int64) = @inbounds SVector(
+    grd.Δr,
+    grd.r[i] * deg2rad(grd.Δθ),
+    grd.r[i] * sind(grd.θ[j]) * deg2rad(grd.Δφ)
+)
 
 @inline function calcttpt_2ndord_3D(fmmvars::FMMVars3D,vel::Array{Float64,3},
                                     grd::G,i::Int64,j::Int64,k::Int64) where {G<:AbstractGridEik3D}
     n1,n2,n3 = grd.grsize
-    Δh = _local_dh3D(grd, i)
+    Δh = _local_dh3D(grd, i, j)
     @inbounds slowcurpt = 1.0/vel[i,j,k]
 
     status = fmmvars.status
