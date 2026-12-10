@@ -109,6 +109,78 @@ end
     return sqrt(dr*dr + 4.0*r1*r2*hav)
 end
 
+#############################################################
+##
+##  Stencil selection around the source
+##
+##  Along a grid line the traveltime behaves like a hyperbola with its minimum
+##  at the source coordinate. A one-sided 2nd-order stencil whose two upwind
+##  points lie on opposite sides of the source ("straddling" stencil):
+##   - close to the source (where the hyperbola is strongly curved) grossly
+##     underestimates the traveltime, so there 1st order must be used;
+##   - far from the source (where the hyperbola is well approximated by a
+##     parabola with its vertex between the two points) is accurate and must
+##     be used *regardless* of which of the two points has the smaller
+##     traveltime. The classical upwind test `t2 <= t1` would flip exactly
+##     when the source crosses the halfway point between the nodes, making
+##     traveltimes discontinuous w.r.t. the source position.
+##  Both decisions are purely geometric and constant for all source positions
+##  within a grid cell, so no special treatment (e.g., shifting) is needed for
+##  sources exactly halfway between grid nodes.
+##
+#############################################################
+
+"""
+ Number of grid nodes, beyond the source cell, within which (in the directions
+  transverse to a stencil) straddling 2nd-order stencils are not used.
+"""
+const SRCNEAR_RADIUS = 1
+
+"""
+$(TYPEDSIGNATURES)
+
+ Return `true` if the source, located at fractional grid index `ξsrc` along the current
+  axis, lies strictly between the grid indices `i1` and `i2` of the two upwind points of a
+  one-sided 2nd-order finite-difference stencil.
+"""
+@inline function stencilstraddlessrc(ξsrc::Float64, i1::Int64, i2::Int64)
+    return (Float64(i1) - ξsrc) * (Float64(i2) - ξsrc) < 0.0
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+ Return `true` if grid index `j` (along an axis transverse to a stencil) is within
+  `SRCNEAR_RADIUS` nodes from the cell containing the source, located at fractional
+  grid index `ξsrc` along the same axis. The set of such indices does not change
+  when the source moves inside a cell.
+"""
+@inline function isnearsrc(ξsrc::Float64, j::Int64)
+    return abs(Float64(j) - ξsrc) < Float64(1 + SRCNEAR_RADIUS)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+ If index `a` (along one axis) is one of the two grid lines enclosing the source,
+  located at fractional grid index `ξsrc` (strictly inside the cell), return the index
+  of the node whose straddling stencil has `a` as its farthest point, i.e., the node
+  two steps away on the other side of the source. Otherwise return 0.
+ Used to recompute that node once both points of its straddling stencil are accepted,
+  so that the result does not depend on the (tie-sensitive) order of acceptance.
+"""
+@inline function acrosssrcnode(ξsrc::Float64, a::Int64)
+    c0 = floor(Int64, ξsrc)
+    if Float64(c0) == ξsrc
+        return 0  # source on a grid line: no straddling stencils along this axis
+    elseif a == c0 + 1
+        return c0 - 1
+    elseif a == c0
+        return c0 + 2
+    end
+    return 0
+end
+
 ############################################################
 
 ## 2D

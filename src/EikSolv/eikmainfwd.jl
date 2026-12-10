@@ -234,6 +234,8 @@ function runrefinementaroundsrc!(fmmvars::F,vel::Array{Float64,N},
     end
 
     sourceboxloctt!(fmmvars_fine,srcrefvars.velcart_fine,xyzsrc,grd_fine)
+    ## the coarse grid needs the source position too (for the stencil selection)
+    setsrcidxpos!(fmmvars.srcidxpos, grd, xyzsrc)
 
     ttFMM_core!(fmmvars_fine,srcrefvars.velcart_fine,grd_fine,adjvars_fine,
                 fmmvars_coarse=fmmvars, adjvars_coarse=adjvars,
@@ -352,6 +354,10 @@ function ttFMM_core!(fmmvars::FMMVars2D,vel::Array{Float64,2},grd::G,
         end
     end
 
+    ## source position in grid-index coordinates (for straddling stencils)
+    ξsrc1 = fmmvars.srcidxpos[1]
+    ξsrc2 = fmmvars.srcidxpos[2]
+
     ## Main FMM loop (pre-allocate batch buffer once outside loop)
     accpt_ls = Vector{NTuple{2,Int64}}(undef, 128)
     firstwarning = true
@@ -421,6 +427,27 @@ function ttFMM_core!(fmmvars::FMMVars2D,vel::Array{Float64,2},grd::G,
 
         for ipop = 1:npopped
             ai, aj = accpt_ls[ipop]
+
+            ## If the accepted point lies on one of the grid lines enclosing the
+            ##  source, recompute the narrow-band node two steps away across the
+            ##  source, whose (straddling) stencil may just have become complete.
+            ##  This makes the result independent of the acceptance order of the
+            ##  two points of that stencil (see eikutils.jl).
+            for (ci, cj) in ((acrosssrcnode(ξsrc1, ai), aj), (ai, acrosssrcnode(ξsrc2, aj)))
+                if ci < 1 || ci > n1 || cj < 1 || cj > n2
+                    continue
+                end
+                curpthan = cart2lin(ci, cj, (n1, n2))
+                if status[curpthan] == 0x01
+                    tmptt, cd1, cd2 = calcttpt_2ndord_2D(fmmvars, vel, grd, ci, cj)
+                    update_node_minheap!(bheap, tmptt, curpthan)
+                    if dodiscradj
+                        adjvars.codeDeriv[curpthan, 1] = cd1
+                        adjvars.codeDeriv[curpthan, 2] = cd2
+                    end
+                end
+            end
+
             for (di, dj) in neigh2D
                 ci = ai + di
                 cj = aj + dj
@@ -548,6 +575,11 @@ function ttFMM_core!(fmmvars::FMMVars3D,vel::Array{Float64,3},grd::G,
         end
     end
 
+    ## source position in grid-index coordinates (for straddling stencils)
+    ξsrc1 = fmmvars.srcidxpos[1]
+    ξsrc2 = fmmvars.srcidxpos[2]
+    ξsrc3 = fmmvars.srcidxpos[3]
+
     ## Main FMM loop (pre-allocate batch buffer once outside loop)
     accpt_ls = Vector{NTuple{3,Int64}}(undef, 128)
     firstwarning = true
@@ -618,6 +650,30 @@ function ttFMM_core!(fmmvars::FMMVars3D,vel::Array{Float64,3},grd::G,
 
         for ipop = 1:npopped
             ai, aj, ak = accpt_ls[ipop]
+
+            ## If the accepted point lies on one of the grid planes enclosing the
+            ##  source, recompute the narrow-band node two steps away across the
+            ##  source, whose (straddling) stencil may just have become complete.
+            ##  This makes the result independent of the acceptance order of the
+            ##  two points of that stencil (see eikutils.jl).
+            for (ci, cj, ck) in ((acrosssrcnode(ξsrc1, ai), aj, ak),
+                                 (ai, acrosssrcnode(ξsrc2, aj), ak),
+                                 (ai, aj, acrosssrcnode(ξsrc3, ak)))
+                if ci < 1 || ci > n1 || cj < 1 || cj > n2 || ck < 1 || ck > n3
+                    continue
+                end
+                curpthan = cart2lin(ci, cj, ck, (n1, n2, n3))
+                if status[curpthan] == 0x01
+                    tmptt, cd1, cd2, cd3 = calcttpt_2ndord_3D(fmmvars, vel, grd, ci, cj, ck)
+                    update_node_minheap!(bheap, tmptt, curpthan)
+                    if dodiscradj
+                        adjvars.codeDeriv[curpthan, 1] = cd1
+                        adjvars.codeDeriv[curpthan, 2] = cd2
+                        adjvars.codeDeriv[curpthan, 3] = cd3
+                    end
+                end
+            end
+
             for (di, dj, dk) in neigh3D
                 ci = ai + di
                 cj = aj + dj
@@ -808,6 +864,39 @@ end
 end
 
 """
+ Relative tolerance (in grid spacings) within which a source is considered to lie on a
+  grid line/plane/node along a given dimension (see `findenclosingbox_with_meta`).
+"""
+const SRCBUFFER_RELTOL = 1e-2
+
+"""
+    setsrcidxpos!(srcidxpos::AbstractVector{Float64}, grd::AbstractGridEik, xyzsrc::AbstractVector)
+
+Store in `srcidxpos` the position of the source in fractional (1-based) grid-index
+coordinates. Along dimensions where the source lies within `SRCBUFFER_RELTOL` grid
+spacings of a grid line (the "buffered" case of `findenclosingbox_with_meta`) the
+position is snapped to that grid line, so that the stencil selection based on it
+(see the stencil-selection functions in eikutils.jl) does not change within the
+buffered window.
+"""
+function setsrcidxpos!(srcidxpos::AbstractVector{Float64}, grd::G,
+                       xyzsrc::AbstractVector) where {G<:AbstractGridEik}
+    grsize = grd.grsize
+    xyzinit = grd.cooinit
+    gridspac = gridspacing(grd)
+    @inbounds for d = 1:length(grsize)
+        ξ = (xyzsrc[d] - xyzinit[d]) / gridspac[d]
+        inear_d = clamp(round(Int64, ξ) + 1, 1, grsize[d])
+        if abs(ξ - Float64(inear_d - 1)) <= SRCBUFFER_RELTOL
+            srcidxpos[d] = Float64(inear_d)
+        else
+            srcidxpos[d] = ξ + 1.0
+        end
+    end
+    return srcidxpos
+end
+
+"""
     findenclosingbox_with_meta(grd::AbstractGridEik, xyzsrc::AbstractVector)
 
 Find the enclosing box of grid nodes around `xyzsrc`. When `xyzsrc` lies on (or within
@@ -822,7 +911,7 @@ function findenclosingbox_with_meta(grd::G, xyzsrc::AbstractVector) where {G<:Ab
     gridspac = gridspacing(grd)
     Ndim = length(grsize)
 
-    reltol = 1e-2
+    reltol = SRCBUFFER_RELTOL
     i_near = MVector{Ndim,Int64}(undef)
     is_buffered = MVector{Ndim,Bool}(undef)
     rmin = MVector{Ndim,Int64}(undef)
@@ -892,26 +981,15 @@ function sourceboxloctt!(fmmvars::F,vel::Array{Float64,N},srcpos::AbstractVector
     xyzinit = SVector(grd.cooinit...)
     gridspac = gridspacing(grd)
 
-    eff_srcpos = MVector{N,Float64}(undef)
-    issrchalfway = MVector{N,Bool}(undef)
-    halfway_factors = SA[1.0e-4, 1.37e-4, 1.73e-4]
-    @inbounds for d = 1:N
-        ξ_raw = (srcpos[d] - xyzinit[d]) / gridspac[d]
-        frac = ξ_raw - floor(ξ_raw)
-        if abs(frac - 0.5) <= 6e-5
-            issrchalfway[d] = true
-            eff_srcpos[d] = clamp(srcpos[d] + halfway_factors[d] * gridspac[d],
-                                  xyzinit[d], xyzinit[d] + (grsize[d] - 1) * gridspac[d])
-        else
-            issrchalfway[d] = false
-            eff_srcpos[d] = srcpos[d]
-        end
-    end
-    if any(issrchalfway)
-        whichdir = findall(issrchalfway)
-        shifts = [round(halfway_factors[d] * gridspac[d], sigdigits=3) for d in whichdir]
-        @warn "sourceboxloctt(): Shifting the source position along dimension(s) $(whichdir) by $(shifts) [~1e-4*gridspac] "
-    end
+    ## NOTE: a source exactly halfway between grid nodes needs no special treatment
+    ##  (e.g., shifting it): the resulting ties in traveltime are harmless because
+    ##  the use of 2nd-order stencils straddling the source is decided on geometric
+    ##  grounds (see eikutils.jl), which keeps traveltimes continuous w.r.t. the
+    ##  source position.
+    eff_srcpos = SVector{N,Float64}(ntuple(d -> Float64(srcpos[d]), N))
+
+    ## source position in grid-index coordinates, used for the stencil selection
+    setsrcidxpos!(fmmvars.srcidxpos, grd, eff_srcpos)
 
     ijkcorn, i_near, is_buffered = findenclosingbox_with_meta(grd, eff_srcpos)
     Ncorn = size(ijkcorn, 1)

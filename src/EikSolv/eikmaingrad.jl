@@ -558,14 +558,25 @@ function calcgrads_singlesrc!(gradvel1::Array{Float64,N},
         if need_vel
             grad_h = zeros(Float64, nptsonsrc)
             vel_fine = srcrefvars.velcart_fine
+            ## map from linear index in the coarse window to linear index in the coarse grid
+            win_ci = CartesianIndices(srcrefvars.grsize_window_coarse)
+            win_off = CartesianIndex(srcrefvars.ijkorigincoarse) - oneunit(CartesianIndex(srcrefvars.ijkorigincoarse))
+            glob_li = LinearIndices(size(velcart))
 
-            ## Off-source fine-grid velocity sensitivity (T2Wb) projected onto coarse nodes
+            ## Off-source fine-grid velocity sensitivity (T2Wb) projected onto coarse nodes.
+            ##  Each fine node takes its velocity from its nearest coarse node; if that coarse
+            ##  node was not accepted during the fine-grid run (no "h" index) its sensitivity
+            ##  must still be accounted for, directly on the coarse velocity grid.
             @inbounds for fmm_idx = (nptsonsrc_fine + 1):Nacc_fine
                 porig = lfmm2grid_fine[fmm_idx]
-                j = coarse2h[nearneigh_idxcoarse[porig]]
+                iwin = nearneigh_idxcoarse[porig]
+                j = coarse2h[iwin]
+                w = vel_fine[porig]
+                contrib = 2.0 * adj_fine[porig] / (w * w * w)
                 if j > 0
-                    w = vel_fine[porig]
-                    grad_h[j] += 2.0 * adj_fine[porig] / (w * w * w)
+                    grad_h[j] += contrib
+                else
+                    gradvel1[glob_li[win_ci[iwin] + win_off]] += contrib
                 end
             end
 
@@ -579,11 +590,14 @@ function calcgrads_singlesrc!(gradvel1::Array{Float64,N},
             end
             @inbounds for a = 1:nptsonsrc_fine
                 porig = lfmm2grid_fine[a]
-                j = coarse2h[nearneigh_idxcoarse[porig]]
+                iwin = nearneigh_idxcoarse[porig]
+                j = coarse2h[iwin]
+                va = velcorn_f[a]
+                qa = -0.5 * (distcorn_f[a] * g_tau[a] + srcweights_f[a] * sum_dg) / (va * va)
                 if j > 0
-                    va = velcorn_f[a]
-                    qa = -0.5 * (distcorn_f[a] * g_tau[a] + srcweights_f[a] * sum_dg) / (va * va)
                     grad_h[j] += qa
+                else
+                    gradvel1[glob_li[win_ci[iwin] + win_off]] += qa
                 end
             end
 

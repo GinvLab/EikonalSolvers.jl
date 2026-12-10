@@ -118,6 +118,10 @@ end
 
     status = fmmvars.status
     ttime  = fmmvars.ttime
+    ## source position in grid-index coordinates
+    @inbounds ξsrc1 = fmmvars.srcidxpos[1]
+    @inbounds ξsrc2 = fmmvars.srcidxpos[2]
+    @inbounds ξsrc3 = fmmvars.srcidxpos[3]
 
     alpha = 0.0
     beta  = 0.0
@@ -152,13 +156,27 @@ end
                     chosenval1 = testval1
                     use1stord = true
                     cd_ax = Int8(-sgn)
+                    ## a new side was chosen: discard any 2nd-order term set up for
+                    ##  the other side, otherwise a stale `chosenval2` from the other
+                    ##  side would be combined with this side's `chosenval1`
+                    use2ndord = false
+                    chosenval2 = HUGE
 
                     i2 = i + 2*ish
                     j2 = j + 2*jsh
                     k2 = k + 2*ksh
-                    if !isonb2nd && (@inbounds status[i2,j2,k2]) == 0x02
+                    ## Stencil straddling the source (see eikutils.jl): never used
+                    ##  near the source, always used (if available) far from it.
+                    ##  Geometric tests, insensitive to traveltime ties.
+                    straddles = axis==1 ? stencilstraddlessrc(ξsrc1, i1, i2) :
+                                axis==2 ? stencilstraddlessrc(ξsrc2, j1, j2) :
+                                          stencilstraddlessrc(ξsrc3, k1, k2)
+                    nearsrc   = axis==1 ? (isnearsrc(ξsrc2, j) && isnearsrc(ξsrc3, k)) :
+                                axis==2 ? (isnearsrc(ξsrc1, i) && isnearsrc(ξsrc3, k)) :
+                                          (isnearsrc(ξsrc1, i) && isnearsrc(ξsrc2, j))
+                    if !isonb2nd && (@inbounds status[i2,j2,k2]) == 0x02 && !(straddles && nearsrc)
                         @inbounds testval2 = ttime[i2,j2,k2]
-                        if testval2 <= chosenval1
+                        if testval2 <= chosenval1 || straddles
                             chosenval2 = testval2
                             use2ndord = true
                             cd_ax = Int8(-2*sgn)

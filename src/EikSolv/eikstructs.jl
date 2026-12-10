@@ -447,6 +447,8 @@ struct FMMVars2D <: AbstractFMMVars
     "refine grid around source"
     refinearoundsrc::Bool
     srcboxpar::Union{SourceBoxParams,SourcePtsFromFineGrid}
+    "source position in fractional (1-based) grid-index coordinates, snapped to the nearest node along axes where the source lies (almost) on a grid line; used to prevent 2nd-order stencils from straddling the source"
+    srcidxpos::Vector{Float64}
 
     function FMMVars2D(n1::Integer,n2::Integer;
                        amIcoarsegrid::Bool,refinearoundsrc::Bool)
@@ -468,7 +470,7 @@ struct FMMVars2D <: AbstractFMMVars
                                         zeros(Float64,Ncoe,2))
 
         end
-        new(ttime,status,bheap,refinearoundsrc,srcboxpar)
+        new(ttime,status,bheap,refinearoundsrc,srcboxpar,zeros(Float64,2))
     end
 end
 
@@ -481,6 +483,8 @@ struct FMMVars3D <: AbstractFMMVars
     "refine grid around source"
     refinearoundsrc::Bool
     srcboxpar::Union{SourceBoxParams,SourcePtsFromFineGrid}
+    "source position in fractional (1-based) grid-index coordinates, snapped to the nearest node along axes where the source lies (almost) on a grid line; used to prevent 2nd-order stencils from straddling the source"
+    srcidxpos::Vector{Float64}
     
     function FMMVars3D(n1::Integer,n2::Integer,n3::Integer;
                        amIcoarsegrid::Bool,refinearoundsrc::Bool)
@@ -500,7 +504,7 @@ struct FMMVars3D <: AbstractFMMVars
                                         zeros(Float64,Ncoe),
                                         zeros(Float64,Ncoe,3))
         end
-        new(ttime,status,bheap,refinearoundsrc,srcboxpar)
+        new(ttime,status,bheap,refinearoundsrc,srcboxpar,zeros(Float64,3))
     end
 end
 
