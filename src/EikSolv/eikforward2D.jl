@@ -1,431 +1,274 @@
-
-
 ########################################################
 
-function interpolate_receiver(ttime::Array{Float64,2},grd::AbstractGridEik2D,xypt::AbstractVector{Float64} )
-    intval = bilinear_interp(ttime,grd,xypt)
-    return intval                          
+@inline function interpolate_receiver(ttime::Array{Float64,2},grd::G,xypt::AbstractVector{Float64}) where {G<:AbstractGridEik2D}
+    return bilinear_interp(ttime,grd,xypt)
 end
 
 ########################################################
+
+@inline _gridspac2D(grd::Grid2DCart)   = (grd.hgrid, grd.hgrid)
+@inline _gridspac2D(grd::Grid2DSphere) = (grd.Δr, grd.Δθ)
 
 """
 $(TYPEDSIGNATURES)
 
 Bilinear interpolation.
 """
-function bilinear_interp(f::AbstractArray{Float64,2},grd::AbstractGridEik2D,
-                         xyzpt::AbstractVector{Float64};
-                         outputcoeff::Bool=false)
+@inline function bilinear_interp(f::AbstractArray{Float64,2},grd::G,
+                                 xyzpt::AbstractVector{Float64};
+                                 outputcoeff::Bool=false) where {G<:AbstractGridEik2D}
 
-    xreq,yreq = xyzpt[1],xyzpt[2]
+    @inbounds xreq,yreq = xyzpt[1],xyzpt[2]
+    dx,dy = _gridspac2D(grd)
+    xinit,yinit = grd.cooinit
 
-    if typeof(grd)==Grid2DCart
-        dx = grd.hgrid
-        dy = grd.hgrid
-        xinit,yinit = grd.cooinit
-    elseif typeof(grd)==Grid2DSphere
-        dx = grd.Δr
-        dy = grd.Δθ
-        xinit,yinit = grd.cooinit
-    end
-    
     nx,ny = size(f)
-    ## rearrange such that the coordinates of corners are (0,0), (0,1), (1,0), and (1,1)
-    xh=(xreq-xinit)/dx
-    yh=(yreq-yinit)/dy
-    i=floor(Int64,xh+1) # indices starts from 1
-    j=floor(Int64,yh+1) # indices starts from 1
-  
-    ## if at the edges of domain choose previous square...
+    xh = (xreq-xinit)/dx
+    yh = (yreq-yinit)/dy
+    i = floor(Int64,xh+1)
+    j = floor(Int64,yh+1)
+
     if i==nx
-        i=i-1
+        i = i-1
     elseif i>nx
-        i=i-2
+        i = i-2
     end
     if j==ny
-        j=j-1
+        j = j-1
     elseif j>ny
-        j=j-2
-    end 
-
-    xd=xh-(i-1) # indices starts from 1
-    yd=yh-(j-1) # indices starts from 1
-
-    if outputcoeff
-        
-        coeff = @SVector[(1.0-xd)*(1.0-yd),
-                         (1.0-yd)*xd, 
-                         (1.0-xd)*yd,
-                         xd*yd]
-        
-        fcorn = @SVector[f[i,j],
-                         f[i+1,j],
-                         f[i,j+1],
-                         f[i+1,j+1]]
-
-        ijs = @SMatrix[i j;
-                       i+1 j;
-                       i j+1;
-                       i+1 j+1]
-        
-        # intval = f[i,j]*(1.0-xd)*(1.0-yd)+f[i+1,j]*(1.0-yd)*xd +
-        #     f[i,j+1]*(1.0-xd)*yd+f[i+1,j+1]*xd*yd
-        # @show intval,dot(coeff,fcorn) 
-        # @assert intval ≈ dot(coeff,fcorn)
-
-        return coeff,fcorn,ijs
-
-    else
-        intval = f[i,j]*(1.0-xd)*(1.0-yd)+f[i+1,j]*(1.0-yd)*xd +
-            f[i,j+1]*(1.0-xd)*yd+f[i+1,j+1]*xd*yd
-        return intval
-
+        j = j-2
     end
 
-    return 
+    xd = xh-(i-1)
+    yd = yh-(j-1)
+
+    @inbounds begin
+        f00 = f[i,j]
+        f10 = f[i+1,j]
+        f01 = f[i,j+1]
+        f11 = f[i+1,j+1]
+    end
+
+    if outputcoeff
+        coeff = @SVector[(1.0-xd)*(1.0-yd),
+                         (1.0-yd)*xd,
+                         (1.0-xd)*yd,
+                         xd*yd]
+        fcorn = @SVector[f00, f10, f01, f11]
+        ijs = @SMatrix[i   j;
+                       i+1 j;
+                       i   j+1;
+                       i+1 j+1]
+        return coeff,fcorn,ijs
+    else
+        return f00*(1.0-xd)*(1.0-yd) + f10*(1.0-yd)*xd + f01*(1.0-xd)*yd + f11*xd*yd
+    end
 end
 
 ##########################################################################
 
-"""
-$(TYPEDSIGNATURES)
+@inline _local_dh2D(grd::Grid2DCart, i::Int64)   = SVector(grd.hgrid, grd.hgrid)
+@inline _local_dh2D(grd::Grid2DSphere, i::Int64) = @inbounds SVector(grd.Δr, grd.r[i]*deg2rad(grd.Δθ))
 
-   Compute the traveltime at a given node using 2nd order stencil 
-    where possible, otherwise revert to 1st order. 
-   Two-dimensional Cartesian or spherical grid.
-"""
-function calcttpt_2ndord!(fmmvars::FMMVars2D,vel::Array{Float64,2},
-                          grd::AbstractGridEik2D,ij::MVector{2,Int64},
-                          codeD::MVector{2,<:Integer} )
-    
-    # The solution from the quadratic eq. to pick is the larger, see 
-    #  Sethian, 1996, A fast marching level set method for monotonically
-    #  advancing fronts, PNAS
-    i = ij[1]
-    j = ij[2]
-
-    # sizes, etc.
+@inline function calcttpt_2ndord_2D(fmmvars::FMMVars2D,vel::Array{Float64,2},
+                                    grd::G,i::Int64,j::Int64) where {G<:AbstractGridEik2D}
     n1,n2 = grd.grsize
-    if typeof(grd)==Grid2DCart
-        Δh = MVector(grd.hgrid,grd.hgrid)
-    elseif typeof(grd)==Grid2DSphere
-        Δh = MVector(grd.Δr, grd.r[i]*deg2rad(grd.Δθ))
-    end
-    # slowness
-    slowcurpt = 1.0/vel[i,j]
+    Δh = _local_dh2D(grd, i)
+    @inbounds slowcurpt = 1.0/vel[i,j]
 
-    ## Finite differences:
-    ##
-    ##  Dx_fwd = (tX[i+1] - tcur[i])/dx 
-    ##  Dx_bwd = (tcur[i] - tX[i-1])/dx 
-    ##
+    status = fmmvars.status
+    ttime  = fmmvars.ttime
 
-    ##################################################
-    ### Solve the quadratic equation
-    #  "A second-order fast marching eikonal solver"
-    #    James Rickett and Sergey Fomel, 2000
-    ##################################################
-    
     alpha = 0.0
     beta  = 0.0
-    gamma = - slowcurpt^2 ## !!!!
-    HUGE = typemax(eltype(vel)) #1.0e30
-    codeD .= 0 # integers
+    gamma = - slowcurpt^2
+    HUGE = typemax(Float64)
+    cd1 = Int8(0)
+    cd2 = Int8(0)
 
-    ## 2 axis, x and y
+    ## 2 axes, x and y
     for axis=1:2
-        
         use1stord = false
         use2ndord = false
         chosenval1 = HUGE
         chosenval2 = HUGE
-        
-        ## 2 directions: forward or backward
-        for l=1:2
+        cd_ax = Int8(0)
 
-            ## map the 4 cases to an integer as in linear indexing...
-            lax = l + 2*(axis-1)
-            if lax==1 # axis==1
-                ish = 1 #1
-                jsh = 0 #0
-            elseif lax==2 # axis==1
-                ish = -1  #-1
-                jsh = 0  #0
-            elseif lax==3 # axis==2
-                ish = 0 #0
-                jsh = 1 #1
-            elseif lax==4 # axis==2
-                ish = 0 # 0
-                jsh = -1 #-1
+        for l=1:2
+            if axis==1
+                ish = (l==1) ? 1 : -1
+                jsh = 0
+            else
+                ish = 0
+                jsh = (l==1) ? 1 : -1
             end
 
-            ## check if on boundaries
-            isonb1st,isonb2nd = isonbord(i+ish,j+jsh,n1,n2)
-                                    
-            ##==== 1st order ================
-            if !isonb1st && fmmvars.status[i+ish,j+jsh]==2 ## 2==accepted
-                ## first test value
-                testval1 = fmmvars.ttime[i+ish,j+jsh]
+            i1 = i + ish
+            j1 = j + jsh
+            isonb1st,isonb2nd = isonbord(i1,j1,n1,n2)
 
-                ## pick the lowest value of the two
-                if testval1 < chosenval1 ## < only!!!
+            if !isonb1st && (@inbounds status[i1,j1]) >= 0x02
+                @inbounds testval1 = ttime[i1,j1]
+                if testval1 < chosenval1
                     chosenval1 = testval1
                     use1stord = true
+                    cd_ax = Int8(axis==1 ? -ish : -jsh)
 
-                    # save derivative choices
-                    if axis==1
-                        codeD[axis]= -ish
-                    else
-                        codeD[axis]= -jsh
-                    end
-
-                    ##==== 2nd order ================
-                    ish2::Int64 = 2*ish
-                    jsh2::Int64 = 2*jsh
-                    if !isonb2nd && fmmvars.status[i+ish2,j+jsh2]==2 ## 2==accepted
-                        # second test value
-                        testval2 = fmmvars.ttime[i+ish2,j+jsh2]
-                        ## pick the lowest value of the two
-                        ##  compare to chosenval 1, *not* 2!!
-                        ## This because the direction has already been chosen
-                        ##  at the line "testval1<chosenval1"
-                        if testval2 <= chosenval1                             
+                    i2 = i + 2*ish
+                    j2 = j + 2*jsh
+                    if !isonb2nd && (@inbounds status[i2,j2]) == 0x02
+                        @inbounds testval2 = ttime[i2,j2]
+                        if testval2 <= chosenval1
                             chosenval2 = testval2
-                            use2ndord = true 
-                            # save derivative choices
-                            if axis==1
-                                codeD[axis]= -2*ish
-                            else
-                                codeD[axis]= -2*jsh
-                            end
-                            
+                            use2ndord = true
+                            cd_ax = Int8(axis==1 ? -2*ish : -2*jsh)
                         else
-                            chosenval2=HUGE
-                            # below in case first direction gets 2nd ord
-                            #   but second direction, with a smaller testval1,
-                            #   does *not* get a second order
-                            use2ndord=false # this is needed!
-                            # save derivative choices
-                            if axis==1
-                                codeD[axis]= -ish
-                            else
-                                codeD[axis]= -jsh
-                            end
-                        end
-
-                    end ##==== END 2nd order ================
-                    
-                end 
-            end ##==== END 1st order ================
-
-        end # end for l=1:2 (two sides)
-
-        ## spacing
-        deltah = Δh[axis]
-        
-        if use2ndord && use1stord # second order
-            tmpa2 = 1.0/3.0 * (4.0*chosenval1-chosenval2)
-            ## curalpha: make sure you multiply only times the
-            ##   current alpha for beta and gamma...
-            curalpha = 9.0/(4.0 * deltah^2)
-            alpha += curalpha
-            beta  += ( -2.0*curalpha * tmpa2 )
-            gamma += curalpha * tmpa2^2 ## see init of gamma : - slowcurpt^2
-
-        elseif use1stord # first order
-            ## curalpha: make sure you multiply only times the
-            ##   current alpha for beta and gamma...
-            curalpha = 1.0/deltah^2 
-            alpha += curalpha
-            beta  += ( -2.0*curalpha * chosenval1 )
-            gamma += curalpha * chosenval1^2 ## see init of gamma : - slowcurpt^2
-        end
-
-    end ## for axis=1:2
-
-    ## compute discriminant 
-    sqarg = beta^2-4.0*alpha*gamma
-
-    ## To get a non-negative discriminant, need to fulfil:
-    ##    (tx-ty)^2 - 2*s^2/curalpha <= 0
-    ##    where tx,ty can be
-    ##     t? = 1.0/3.0 * (4.0*chosenval1-chosenval2)  if 2nd order
-    ##     t? = chosenval1  if 1st order 
-    ##
-
-    ##=========================================================================================
-    ## If discriminant is negative (probably because of sharp contrasts in
-    ##  velocity) revert to 1st order for both x and y
-    if sqarg<0.0
-        #@warn "Discriminant is negative (sqarg<0.0), reverting to 1st order."
-        begin    
-            codeD .= 0 # integers
-            alpha = 0.0
-            beta  = 0.0
-            gamma = - slowcurpt^2 ## !!!!
-
-            ## 2 directions
-            for axis=1:2
-                
-                use1stord = false
-                chosenval1 = HUGE
-                
-                ## two sides for each direction
-                for l=1:2
-
-                    ## map the 4 cases to an integer as in linear indexing...
-                    lax = l + 2*(axis-1)
-                    if lax==1 # axis==1
-                        ish = 1
-                        jsh = 0
-                    elseif lax==2 # axis==1
-                        ish = -1
-                        jsh = 0
-                    elseif lax==3 # axis==2
-                        ish = 0
-                        jsh = 1
-                    elseif lax==4 # axis==2
-                        ish = 0
-                        jsh = -1
-                    end
-
-                    ## check if on boundaries
-                    isonb1st,isonb2nd = isonbord(i+ish,j+jsh,n1,n2)
-                    
-                    ## 1st order
-                    if !isonb1st && fmmvars.status[i+ish,j+jsh]==2 ## 2==accepted
-                        testval1 = fmmvars.ttime[i+ish,j+jsh]
-                        ## pick the lowest value of the two
-                        if testval1 < chosenval1 ## < only
-                            chosenval1 = testval1
-                            use1stord = true
-
-                            # save derivative choices
-                            if axis==1
-                                codeD[axis]= -ish
-                            else
-                                codeD[axis]= -jsh
-                            end
-
+                            chosenval2 = HUGE
+                            use2ndord = false
                         end
                     end
-                end # end two sides
-
-                ## spacing
-                deltah = Δh[axis]
-                
-                if use1stord # first order
-                    ## curalpha: make sure you multiply only times the
-                    ##   current alpha for beta and gamma...
-                    curalpha = 1.0/deltah^2 
-                    alpha += curalpha
-                    beta  += ( -2.0*curalpha * chosenval1 )
-                    gamma += curalpha * chosenval1^2 ## see init of gamma : - slowcurpt^2
                 end
             end
-            
-            ## recompute sqarg
-            sqarg = beta^2-4.0*alpha*gamma
+        end
 
-        end ## begin...
-    end ## if sqarg<0.0
+        if axis==1
+            cd1 = cd_ax
+        else
+            cd2 = cd_ax
+        end
 
-    ################################################################
-    if sqarg<0.0
-        ## SECOND time sqarg<0...
+        @inbounds deltah = Δh[axis]
+        if use2ndord && use1stord
+            tmpa2 = (1.0/3.0) * (4.0*chosenval1 - chosenval2)
+            curalpha = 9.0/(4.0 * deltah^2)
+            alpha += curalpha
+            beta  += (-2.0*curalpha * tmpa2)
+            gamma += curalpha * tmpa2^2
+        elseif use1stord
+            curalpha = 1.0/deltah^2
+            alpha += curalpha
+            beta  += (-2.0*curalpha * chosenval1)
+            gamma += curalpha * chosenval1^2
+        end
+    end
+
+    sqarg = beta^2 - 4.0*alpha*gamma
+
+    if sqarg < 0.0
+        cd1 = Int8(0)
+        cd2 = Int8(0)
+        alpha = 0.0
+        beta  = 0.0
+        gamma = - slowcurpt^2
+
+        for axis=1:2
+            use1stord = false
+            chosenval1 = HUGE
+            cd_ax = Int8(0)
+
+            for l=1:2
+                if axis==1
+                    ish = (l==1) ? 1 : -1
+                    jsh = 0
+                else
+                    ish = 0
+                    jsh = (l==1) ? 1 : -1
+                end
+                i1 = i + ish
+                j1 = j + jsh
+                if !(i1 < 1 || i1 > n1 || j1 < 1 || j1 > n2) && (@inbounds status[i1,j1]) >= 0x02
+                    @inbounds testval1 = ttime[i1,j1]
+                    if testval1 < chosenval1
+                        chosenval1 = testval1
+                        use1stord = true
+                        cd_ax = Int8(axis==1 ? -ish : -jsh)
+                    end
+                end
+            end
+
+            if axis==1
+                cd1 = cd_ax
+            else
+                cd2 = cd_ax
+            end
+
+            @inbounds deltah = Δh[axis]
+            if use1stord
+                curalpha = 1.0/deltah^2
+                alpha += curalpha
+                beta  += (-2.0*curalpha * chosenval1)
+                gamma += curalpha * chosenval1^2
+            end
+        end
+
+        sqarg = beta^2 - 4.0*alpha*gamma
+    end
+
+    if sqarg < 0.0
         @warn "Discriminant is still negative (sqarg<0.0), dropping to one dimension."
-        
-        begin    
-            codeD[:] .= 0 # integers
-            alpha = 0.0
-            beta  = 0.0
-            gamma = - slowcurpt^2 ## !!!!
+        cd1 = Int8(0)
+        cd2 = Int8(0)
+        cval1 = HUGE
+        cval2 = HUGE
 
-
-            ## 2 directions
-            chosenval1vec = MVector(HUGE,HUGE)
-            for axis=1:2
-                
-                use1stord = false
-                chosenval1vec[axis] = HUGE
-                
-                ## two sides for each direction
-                for l=1:2
-
-                    ## map the 4 cases to an integer as in linear indexing...
-                    lax = l + 2*(axis-1)
-                    if lax==1 # axis==1
-                        ish = 1
-                        jsh = 0
-                    elseif lax==2 # axis==1
-                        ish = -1
-                        jsh = 0
-                    elseif lax==3 # axis==2
-                        ish = 0
-                        jsh = 1
-                    elseif lax==4 # axis==2
-                        ish = 0
-                        jsh = -1
+        for axis=1:2
+            cval_ax = HUGE
+            cd_ax = Int8(0)
+            for l=1:2
+                if axis==1
+                    ish = (l==1) ? 1 : -1
+                    jsh = 0
+                else
+                    ish = 0
+                    jsh = (l==1) ? 1 : -1
+                end
+                i1 = i + ish
+                j1 = j + jsh
+                if !(i1 < 1 || i1 > n1 || j1 < 1 || j1 > n2) && (@inbounds status[i1,j1]) >= 0x02
+                    @inbounds testval1 = ttime[i1,j1]
+                    if testval1 < cval_ax
+                        cval_ax = testval1
+                        cd_ax = Int8(axis==1 ? -ish : -jsh)
                     end
+                end
+            end
+            if axis==1
+                cval1 = cval_ax
+                cd1 = cd_ax
+            else
+                cval2 = cval_ax
+                cd2 = cd_ax
+            end
+        end
 
-                    ## check if on boundaries
-                    isonb1st,isonb2nd = isonbord(i+ish,j+jsh,n1,n2)
-                    
-                    ## 1st order
-                    if !isonb1st && fmmvars.status[i+ish,j+jsh]==2 ## 2==accepted
-                        testval1 = fmmvars.ttime[i+ish,j+jsh]
-                        ## pick the lowest value of the two
-                        if testval1 < chosenval1vec[axis] ## < only
-                            chosenval1vec[axis] = testval1
-                            use1stord = true
+        if cval1 <= cval2
+            soughtt = (Δh[1]*slowcurpt) + cval1
+            return soughtt, cd1, Int8(0)
+        else
+            soughtt = (Δh[2]*slowcurpt) + cval2
+            return soughtt, Int8(0), cd2
+        end
+    end
 
-                            # save derivative choices
-                            if axis==1
-                                codeD[axis]= -ish
-                            else
-                                codeD[axis]= -jsh
-                            end
-
-                        end
-                    end
-                end # end two sides
-            end # end two axes
-
-            # use only one dimension to update the traveltime
-                            # pick the minimum traveltime from neighbors
-            idcv = argmin(chosenval1vec)
-            soughtt = (Δh[idcv]*slowcurpt) + chosenval1vec[idcv]
-            # update the info about derivatives
-            tmpcodeD = codeD[idcv]
-            codeD .= 0
-            # the only nonzero code is the one corresponding to the used dimension
-            codeD[idcv] = tmpcodeD
-
-            return soughtt
-
-        end ## begin...
-        ################################################################
-
-        #     println("\n To get a non-negative discriminant, need to fulfil: ")
-        #     println(" (tx-ty)^2 - 2*s^2/curalpha <= 0")
-        #     println(" where tx,ty can be")
-        #     println(" t? = 1.0/3.0 * (4.0*chosenval1-chosenval2)  if 2nd order")
-        #     println(" t? = chosenval1  if 1st order ")
-        
-    end ## if sqarg<0.0
-    ##=========================================================================================
-
-    ### roots of the quadratic equation
     tmpsq = sqrt(sqarg)
-    soughtt1 =  (-beta + tmpsq)/(2.0*alpha)
-    soughtt2 =  (-beta - tmpsq)/(2.0*alpha)
-
-    ## choose the largest solution
+    soughtt1 = (-beta + tmpsq)/(2.0*alpha)
+    soughtt2 = (-beta - tmpsq)/(2.0*alpha)
     soughtt = max(soughtt1,soughtt2)
-
-    return soughtt
+    return soughtt, cd1, cd2
 end
 
-################################################################################
+"""
+$(TYPEDSIGNATURES)
 
+   Compute the traveltime at a given node using 2nd order stencil
+    where possible, otherwise revert to 1st order.
+   Two-dimensional Cartesian or spherical grid.
+"""
+@inline function calcttpt_2ndord!(fmmvars::FMMVars2D,vel::Array{Float64,2},
+                                  grd::G,ij::MVector{2,Int64},
+                                  codeD::MVector{2,<:Integer}) where {G<:AbstractGridEik2D}
+    @inbounds soughtt, cd1, cd2 = calcttpt_2ndord_2D(fmmvars, vel, grd, ij[1], ij[2])
+    @inbounds codeD[1] = cd1
+    @inbounds codeD[2] = cd2
+    return soughtt
+end

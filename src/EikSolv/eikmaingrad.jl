@@ -1,18 +1,17 @@
-
 ######################################################################
 
 """
 $(TYPEDSIGNATURES)
 
-Calculate the gradient of the misfit function w.r.t. either velocity or source location (or both) using the adjoint state method for 2D or 3D problems. 
+Calculate the gradient of the misfit function w.r.t. either velocity or source location (or both) using the adjoint state method for 2D or 3D problems.
 
 The computations may be run in parallel depending on the value of `extraparams.parallelkind`.
 
 # Arguments
-- `vel`: the 2D or 3D velocity model 
+- `vel`: the 2D or 3D velocity model
 - `grd`: a struct specifying the geometry and size of the model (e.g., Grid3DCart)
-- `coordsrc`: the coordinates of the source(s) (x,y), a 2-column array 
-- `coordrec`: the coordinates of the receiver(s) (x,y) for each single source, a vector of 2-column arrays 
+- `coordsrc`: the coordinates of the source(s) (x,y), a 2-column array
+- `coordrec`: the coordinates of the receiver(s) (x,y) for each single source, a vector of 2-column arrays
 - `pickobs`: observed traveltime picks
 - `stdobs`: standard deviation of error on observed traveltime picks, an array with same shape than `pickobs`
 - `whichgrad`: one of :gradvel, :gradsrcloc, :gradvelandsrcloc, specifies which gradient should be computed
@@ -29,96 +28,59 @@ The computations may be run in parallel depending on the value of `extraparams.p
 - The value of the misfit functional for the given input velocity model.
 """
 function eikgradient(vel::Array{Float64,N},
-                     grd::AbstractGridEik,
+                     grd::G,
                      coordsrc::Array{Float64,2},
                      coordrec::Vector{Array{Float64,2}},
                      pickobs::Vector{Vector{Float64}},
                      stdobs::Vector{Vector{Float64}},
                      whichgrad::Symbol ;
-                     extraparams::Union{ExtraParams,Nothing}=nothing) where N
+                     extraparams::Union{ExtraParams,Nothing}=nothing) where {N, G<:AbstractGridEik}
 
     symlist = (:gradvel, :gradsrcloc, :gradvelandsrcloc)
     @assert (whichgrad in symlist) "Symbol 'whichgrad' not in $symlist "
-    
-    if extraparams==nothing
-        extraparams =  ExtraParams()
+
+    if extraparams===nothing
+        extraparams = ExtraParams()
     end
 
-    # some checks
     @assert 2<=ndims(vel)<=3
-    @assert all(vel.>0.0)
+    @assert all(>(0.0), vel)
     @assert length(coordrec)==length(pickobs)
-    begin
-        for r=1:length(coordrec)
-            @assert size(coordrec[r],1)==size(pickobs[r],1)  "size(coordrec[r],1): $(size(coordrec[r],1)) \
-size(pickobs[r],1): $(size(pickobs[r],1))"
-            @assert size(stdobs[r])==size(pickobs[r]) 
-        end
+    for r=1:length(coordrec)
+        @assert size(coordrec[r],1)==size(pickobs[r],1) "size(coordrec[r],1): $(size(coordrec[r],1)) size(pickobs[r],1): $(size(pickobs[r],1))"
+        @assert size(stdobs[r])==size(pickobs[r])
     end
     checksrcrecposition(grd,coordsrc,coordrec)
 
     nsrc = size(coordsrc,1)
 
-    ##------------------------------
-    ## deal with the case of the source location being
-    ##   exactly aligned with one or more axes
-    # shift = 1e-5*grd.hgrid
-    # coordsrc = zeros(eltype(inpcoordsrc),size(inpcoordsrc)...)
-    # for s=1:nsrc
-    #     srcpos = inpcoordsrc[s,:]
-    #     for d=1:size(coordsrc,2) # loop over axes
-    #         align = mod(srcpos[d],grd.hgrid)
-    #         if align <= eps(eltype(srcpos))
-    #             coordsrc[s,d] = inpcoordsrc[s,d] + shift
-    #             @warn "Shifting source position along axis $d by $shift to prevent issues."
-    #         else
-    #             coordsrc[s,d] = inpcoordsrc[s,d]
-    #         end
-    #     end
-    # end
-    ##------------------------------
-    
-  
     if extraparams.parallelkind==:distribmem
-        ##====================================
-        ## Distributed memory
-        ##====================
         nw = nworkers()
-        ## calculate how to subdivide the srcs among the workers
         grpsrc = distribsrcs(nsrc,nw)
         nchu = size(grpsrc,1)
-        ## array of workers' ids
         wks = workers()
-        ## do the calculations
-        ∂ψ∂vel_all = Vector{Array{Float64,ndims(vel)}}(undef,nchu)
-        ∂ψ∂xyzsrc = Vector{Vector{Float64}}(undef,nsrc)
+        ∂ψ∂vel_all = Vector{Array{Float64,N}}(undef,nchu)
+        ∂ψ∂xyzsrc = Matrix{Float64}(undef,nsrc,N)
         ttmisfsrc = Vector{Float64}(undef,nchu)
 
-        @sync begin 
-            for s=1:nchu
-                igrs = grpsrc[s,1]:grpsrc[s,2]
-                @async begin
-                    ∂ψ∂vel_all[s],∂ψ∂xyzsrc[igrs] .= remotecall_fetch(calcgradsomesrc,wks[s],vel,
-                                                                       coordsrc[igrs,:],coordrec[igrs],
-                                                                       grd,stdobs[igrs],pickobs[igrs],
-                                                                       whichgrad,extraparams )
-                end
+        @sync for s=1:nchu
+            igrs = grpsrc[s,1]:grpsrc[s,2]
+            @async begin
+                ∂ψ∂vel_all[s],∂ψ∂xyzsrc[igrs,:],ttmisfsrc[s] = remotecall_fetch(calcgradsomesrc,wks[s],vel,
+                                                                                coordsrc[igrs,:],coordrec[igrs],
+                                                                                grd,stdobs[igrs],pickobs[igrs],
+                                                                                whichgrad,extraparams)
             end
-            ∂ψ∂vel = sum(∂ψ∂vel_all)
-            ttmisf = sum(ttmisfsrc)
         end
-
+        ∂ψ∂vel = sum(∂ψ∂vel_all)
+        ttmisf = sum(ttmisfsrc)
 
     elseif extraparams.parallelkind==:sharedmem
-        ##====================================
-        ## Shared memory        
-        ##====================
         nth = Threads.nthreads()
         grpsrc = distribsrcs(nsrc,nth)
-        nchu = size(grpsrc,1)            
-        ##  do the calculations
-        ∂ψ∂vel_all = Vector{ Array{Float64,ndims(vel)} }(undef,nchu) # for i=1:nchu]
-        ∂ψ∂xyzsrc = Matrix{Float64}(undef,nsrc,ndims(vel))
+        nchu = size(grpsrc,1)
+        ∂ψ∂vel_all = Vector{Array{Float64,N}}(undef,nchu)
+        ∂ψ∂xyzsrc = Matrix{Float64}(undef,nsrc,N)
         ttmisfsrc = Vector{Float64}(undef,nchu)
 
         Threads.@threads for s=1:nchu
@@ -127,32 +89,24 @@ size(pickobs[r],1): $(size(pickobs[r],1))"
                                                                            coordrec[igrs],
                                                                            grd,stdobs[igrs],
                                                                            pickobs[igrs],
-                                                                           whichgrad,extraparams )
+                                                                           whichgrad,extraparams)
         end
         ∂ψ∂vel = sum(∂ψ∂vel_all)
         ttmisf = sum(ttmisfsrc)
 
     elseif extraparams.parallelkind==:serial
-        ##====================================
-        ## Serial run
-        ##====================
         ∂ψ∂vel,∂ψ∂xyzsrc,ttmisf = calcgradsomesrc(vel,coordsrc,coordrec,grd,stdobs,pickobs,
-                                            whichgrad,extraparams )
-
+                                                  whichgrad,extraparams)
     end
 
-    ## smooth gradient
     if extraparams.smoothgradkern>0
         ∂ψ∂vel = smoothgradient(extraparams.smoothgradkern,∂ψ∂vel)
     end
 
     if extraparams.manualGCtrigger
-        # trigger garbage collector
-        #println("Triggering GC")
         GC.gc()
     end
 
-     
     if whichgrad==:gradvel
         return ∂ψ∂vel,ttmisf
     elseif whichgrad==:gradsrcloc
@@ -168,1107 +122,682 @@ end
 """
 $(TYPEDSIGNATURES)
 
-
-Calculate the gradient for some requested sources 
+Calculate the gradient for some requested sources
 """
 function calcgradsomesrc(vel::Array{Float64,N},xyzsrc::AbstractArray{Float64,2},
-                         coordrec::AbstractVector{Array{Float64,2}},grd::AbstractGridEik,
+                         coordrec::AbstractVector{Array{Float64,2}},grd::G,
                          stdobs::AbstractVector{Vector{Float64}},pickobs1::AbstractVector{Vector{Float64}},
-                         whichgrad::Symbol,extrapars::ExtraParams ) where N
-                           
+                         whichgrad::Symbol,extrapars::ExtraParams ) where {N, G<:AbstractGridEik}
+
     grsize = size(vel)
     nsrc = size(xyzsrc,1)
-    #if whichgrad==:gradvel
-    gradvel1 = zeros(grsize)
-    gradvelall = zeros(grsize)
-    gradsrcpos = zeros(eltype(vel),nsrc,ndims(vel))
+    gradvel1 = zeros(Float64, grsize)
+    gradvelall = zeros(Float64, grsize)
+    gradsrcpos = zeros(Float64, nsrc, N)
 
-    ## pre-allocate ttime and status arrays plus the binary heap
     fmmvars = createFMMvars(grd,amIcoarsegrid=true,refinearoundsrc=extrapars.refinearoundsrc)
-    
-    ## pre-allocate discrete adjoint variables for coarse grid
     adjvars = createAdjointVars(grsize)
 
     totmisf::Float64 = 0.0
 
-    # looping on 1...nsrc because only already selected srcs have been
-    #   passed to this routine
     for s=1:nsrc
+        src_s = view(xyzsrc, s, :)
 
-        ###########################################
-        ## Get the traveltime, forward and adjoint parameters, etc.
         if extrapars.refinearoundsrc
-            ##
-            ## Refinement around the source
-            ## 
-            # fmmvars_fine,adjvars_fine need to be *re-allocated* for each source
-            #  because the size of the grid may change when hitting borders, etc.
-            fmmvars_fine,adjvars_fine,grd_fine,srcrefvars = ttFMM_hiord!(fmmvars,vel,xyzsrc[s,:],
+            fmmvars_fine,adjvars_fine,grd_fine,srcrefvars = ttFMM_hiord!(fmmvars,vel,src_s,
                                                                          grd,adjvars,extrapars)
         else
-            ##
-            ## NO refinement around the source
-            ## 
-            ttFMM_hiord!(fmmvars,vel,xyzsrc[s,:],grd,adjvars,extrapars)
-            fmmvars_fine=nothing
-            adjvars_fine=nothing
-            grd_fine=nothing
-            srcrefvars=nothing
+            ttFMM_hiord!(fmmvars,vel,src_s,grd,adjvars,extrapars)
+            fmmvars_fine = nothing
+            adjvars_fine = nothing
+            grd_fine     = nothing
+            srcrefvars   = nothing
         end
 
-        ###############################################################
-        # Solve the adjoint problem(s) and get the requested gradient(s)
-        if whichgrad==:gradvel 
-            tmpgradsrcpos = gradsrcpos
-        else
-            # use a view so gradsrcpos gets automatically filled in this loop
-            tmpgradsrcpos = view(gradsrcpos,s,:) ## VIEW!!!
-        end
+        tmpgradsrcpos = (whichgrad == :gradvel) ? view(gradsrcpos, 1, :) : view(gradsrcpos, s, :)
 
         misfit1src = calcgrads_singlesrc!(gradvel1,tmpgradsrcpos,
                                           fmmvars,adjvars,
-                                          xyzsrc[s,:],coordrec[s],pickobs1[s],stdobs[s],
+                                          src_s,coordrec[s],pickobs1[s],stdobs[s],
                                           vel,grd,whichgrad,extrapars.refinearoundsrc,
                                           fmmvars_fine=fmmvars_fine,
                                           adjvars_fine=adjvars_fine,
                                           grd_fine=grd_fine,
                                           srcrefvars=srcrefvars)
-        # update misfit value
         totmisf += 0.5 * misfit1src
-         
+
         if whichgrad==:gradvel || whichgrad==:gradvelandsrcloc
-            ###########################################
-            ## smooth gradient (with respect to velocity) around the source
-            smoothgradaroundsrc!(gradvel1,xyzsrc[s,:],grd,
+            smoothgradaroundsrc!(gradvel1,src_s,grd,
                                  radiuspx=extrapars.radiussmoothgradsrc)
-            ##########################################
-            ## add up gradients from different sources
             gradvelall .+= gradvel1
         end
-        
-    end # for s=1:nsrc
- 
+    end
+
     if extrapars.manualGCtrigger
-        # trigger garbage collector
-        #println("Triggering GC")
         GC.gc()
     end
 
     return gradvelall,gradsrcpos,totmisf
-end 
-
-##############################################################################
-
-function createAdjointVars(grsize::Tuple)
-    ndim = length(grsize)
-    if ndim==2
-        adjointvars = AdjointVars2D(grsize[1],grsize[2])
-    elseif ndim==3
-        adjointvars = AdjointVars3D(grsize[1],grsize[2],grsize[3])
-    end
-    return adjointvars
 end
 
 ##############################################################################
 
-function calcgrads_singlesrc!(gradvel1::Union{AbstractArray{Float64},Nothing},
-                              gradsrcpos1::Union{AbstractArray{Float64},Nothing},
-                              fmmvars::AbstractFMMVars,
-                              adjvars::AbstractAdjointVars,
-                              xyzsrc::AbstractArray{Float64},
-                              xyzrecs::AbstractArray{Float64},
-                              pickobs::AbstractVector{Float64},
-                              stdobs::AbstractVector{Float64},
-                              velcart::AbstractArray{Float64},
-                              grd::AbstractGridEik,
-                              whichgrad::Symbol,
-                              refinearoundsrc::Bool;
-                              fmmvars_fine::Union{AbstractFMMVars,Nothing}=nothing,
-                              adjvars_fine::Union{AbstractAdjointVars,Nothing}=nothing,
-                              grd_fine::Union{AbstractGridEik,Nothing}=nothing,
-                              srcrefvars::Union{AbstractArray{Float64},AbstractSrcRefinVars,Nothing}=nothing
-                              )
-    
-    #                                                                       #
-    # * * * ALL stuff must be in FMM order (e.g., fmmord.ttime) !!!! * * *  #
-    #                                                                       #
-    ##======================================================
-    # Projection operator P ordered according to FMM order
-    #  The order for P is:
-    #    rows: according to coordrec, stdobs, pickobs
-    #    columns: according to the FMM order
-    P = calcprojttfmmord(fmmvars.ttime,grd,adjvars.idxconv,xyzrecs)
-                                      
-    ##==============================
-    tt_fmmord = adjvars.fmmord.ttime
-    Ndim = ndims(velcart)
-    grsize = size(velcart)
-    
-    #######################################################
-    ##  right hand side adj eq. == -(∂ψ/∂u_p)^T
-    #######################################################
-    # compute misfit value for current source
-    pickdiff = (P*tt_fmmord).-pickobs
-    misfit1src = sum( (pickdiff.^2) ./stdobs.^2 )
-    #rhs = - transpose(P) * ( ((P*tt).-pickobs)./stdobs.^2)
-    fact2∂ψ∂u = pickdiff ./stdobs.^2
-    # bool vector with false for src columns
-    rq = .!adjvars.fmmord.onsrccols
-    P_Breg = P[:,rq] # remove columns
-    P_Areg = P[:,adjvars.fmmord.onsrccols] # only cols on source pts
-    
-    #################################################################
-    ##  2 * diag(D_ij*tt_j)*D_ip ( for ∂f_i_∂u_p and ∂f_i_∂u_s )
-    #################################################################
-    # Derivatives (along x,y,z) matrices, row-deficient
-    Deriv = adjvars.fmmord.Deriv
-    ## compute the lhs terms
-    twoDttDR = Vector{VecSPDerivMat}(undef,Ndim)
-    twoDttDS = Vector{SparseMatrixCSC}(undef,Ndim)
-    for d=1:Ndim
-        twoDttDR[d],twoDttDS[d] = calc2diagDttD(Deriv[d],tt_fmmord,adjvars.fmmord.onsrccols)
+createAdjointVars(grsize::NTuple{2,<:Integer}) = AdjointVars2D(grsize[1], grsize[2])
+createAdjointVars(grsize::NTuple{3,<:Integer}) = AdjointVars3D(grsize[1], grsize[2], grsize[3])
+
+##############################################################################
+
+"""
+    accum_receivers_and_misfit!(adj_grid, ttime, grd, xyzrecs, pickobs, stdobs)
+
+Evaluate interpolated traveltimes at receivers, accumulate the L2 misfit, and scatter
+`-∂ψ/∂u` directly into `adj_grid` without constructing a sparse projection matrix `P`.
+"""
+function accum_receivers_and_misfit!(adj_grid::Vector{Float64},
+                                     ttime::Array{Float64,2},
+                                     grd::G,
+                                     xyzrecs::AbstractMatrix{Float64},
+                                     pickobs::AbstractVector{Float64},
+                                     stdobs::AbstractVector{Float64}) where {G<:AbstractGridEik2D}
+    nrec = size(xyzrecs, 1)
+    grsize = grd.grsize
+    misfit1src = 0.0
+    @inbounds for r = 1:nrec
+        coeff, fcorn, ijcoe = bilinear_interp(ttime, grd, view(xyzrecs, r, :), outputcoeff=true)
+        pred_r = coeff[1]*fcorn[1] + coeff[2]*fcorn[2] + coeff[3]*fcorn[3] + coeff[4]*fcorn[4]
+        diff_r = pred_r - pickobs[r]
+        inv_var = 1.0 / (stdobs[r]^2)
+        misfit1src += (diff_r * diff_r) * inv_var
+        w_r = diff_r * inv_var
+        for l = 1:4
+            iorig = cart2lin(ijcoe[l, 1], ijcoe[l, 2], grsize)
+            adj_grid[iorig] -= w_r * coeff[l]
+        end
     end
+    return misfit1src
+end
 
-    #####################################
-    ##   Solve the adjoint equation
-    #####################################
-    rhs = - transpose(P_Breg) * fact2∂ψ∂u
-    lambda_fmmord_coarse = solveadjointeq(twoDttDR,rhs)
-
-    ###############################################
-    # deriv. of the implicit forw. mod. w.r.t. u_s
-    #   ordered according to FMM order
-    ∂fi_∂us = sum( twoDttDS )
-    ## 
-    ∂ψ_∂u_s = transpose(P_Areg) * fact2∂ψ∂u
-    ∂ψ∂up_∂up∂us = transpose(∂fi_∂us) * lambda_fmmord_coarse
-
-
-    ####################################################
-    ##   Pre-compute stuff for grid refinement
-    ####################################################
-    if refinearoundsrc
-        ############################################################
-        #  Get adjoint variable, etc. from fine grid
-        ############################################################
-        lambda_fmmord_fine,∂u_h_dtau_s,H_Areg = computestuff_finegrid!(fmmvars_fine,
-                                                                       adjvars_fine,
-                                                                       grd_fine,
-                                                                       srcrefvars)
+function accum_receivers_and_misfit!(adj_grid::Vector{Float64},
+                                     ttime::Array{Float64,3},
+                                     grd::G,
+                                     xyzrecs::AbstractMatrix{Float64},
+                                     pickobs::AbstractVector{Float64},
+                                     stdobs::AbstractVector{Float64}) where {G<:AbstractGridEik3D}
+    nrec = size(xyzrecs, 1)
+    grsize = grd.grsize
+    misfit1src = 0.0
+    @inbounds for r = 1:nrec
+        coeff, fcorn, ijkcoe = trilinear_interp(ttime, grd, view(xyzrecs, r, :), outputcoeff=true)
+        pred_r = dot(coeff, fcorn)
+        diff_r = pred_r - pickobs[r]
+        inv_var = 1.0 / (stdobs[r]^2)
+        misfit1src += (diff_r * diff_r) * inv_var
+        w_r = diff_r * inv_var
+        for l = 1:8
+            iorig = cart2lin(ijkcoe[l, 1], ijkcoe[l, 2], ijkcoe[l, 3], grsize)
+            adj_grid[iorig] -= w_r * coeff[l]
+        end
     end
-
-
-    ##----------------------------------------------------------
-    if whichgrad==:gradsrcloc || whichgrad==:gradvelandsrcloc
-        
-        ##############################################
-        ##  Derivative with respect to the traveltime
-        ##     at the "onsrc" points
-        ##  compute gradient
-        ##############################################
-
-        if refinearoundsrc==false
-            dus_dsr = calc_dus_dsr(lambda_fmmord_coarse,
-                                   velcart,
-                                   ∂ψ_∂u_s,
-                                   fmmvars.srcboxpar,
-                                   grd,
-                                   xyzsrc )
-            
-        elseif refinearoundsrc
-            dus_dsr = calc_dus_dsr_finegrid(lambda_fmmord_fine,
-                                            grd_fine,
-                                            ∂u_h_dtau_s,
-                                            H_Areg,
-                                            srcrefvars,
-                                            fmmvars_fine.srcboxpar,
-                                            xyzsrc)
-
-        end
-
-        # println("\ndus_dsr:")
-        # display(dus_dsr)
-        # println("\n∂ψ∂up_∂up∂us:")
-        # display(∂ψ∂up_∂up∂us)
-        # println("\n∂ψ_∂u_s:")
-        # display(∂ψ_∂u_s)
-        
-        #dψ_ds_r = transpose(dus_dsr) * ∂ψ∂up_∂up∂us + transpose(dus_dsr) * ∂ψ_∂u_s
-        gradsrcpos1 .= transpose(dus_dsr) * ∂ψ∂up_∂up∂us + transpose(dus_dsr) * ∂ψ_∂u_s
-        
-    end
-
-    
-    ##----------------------------------------------------------
-    if whichgrad==:gradvel || whichgrad==:gradvelandsrcloc
-      
-        ##===============================================
-        # Gradient with respect to velocity, term T2Vb
-        ##===============================================
-        # Reorder lambda from fmmord to original grid!!
-        idxconv = adjvars.idxconv
-        Nacc = length(lambda_fmmord_coarse)
-        nptsonsrc = count(adjvars.fmmord.onsrccols)
-        ##
-        ijkpt = MVector{Ndim,Int64}(undef)
-        ijkpt .= 0
-
-        #Nall = length(idxconv.lfmm2grid)
-        for p=1:Nacc
-            # The following two lines (p+nptsonsrc) is a way to map the
-            #  "full" indices to the "reduced" set of indices (no source region)
-            iorig = idxconv.lfmm2grid[p+nptsonsrc] # skip pts on src
-            # get the contribution of T2Vb to the gradient
-            gradvel1[iorig] = 2.0 * lambda_fmmord_coarse[p] / velcart[iorig]^3
-        end
-
-        ##===============================================
-        #   Derivative  du_s/dv_a
-        ##===============================================
-        if refinearoundsrc==false
-            #-----------------------------------
-            #  NO refinement around the source
-            #-----------------------------------
-            ## source box parameters
-            velcorn  = fmmvars.srcboxpar.velcorn
-            distcorn = fmmvars.srcboxpar.distcorn
-
-            ## derivative of traveltime at source nodes w.r.t. velocity in region A
-            ##   dus_dva must be in FMM order to agree with ∂fi_∂us
-            dus_dva = - diagm(distcorn) .* (1.0 ./ velcorn.^2)  # Hadamard product!
-
-        elseif refinearoundsrc
-            #-----------------------------------
-            #  REFINEMENT around the source
-            #-----------------------------------
-            ## Solve the adjoint equation in the fine grid
-            ##   dus_dva must be in FMM order to agree with ∂fi_∂us
-            dus_dva = calc_duh_dva_finegrid!(lambda_fmmord_fine,
-                                             H_Areg,
-                                             ∂u_h_dtau_s,
-                                             fmmvars_fine,
-                                             adjvars_fine,
-                                             srcrefvars)
-        end
-
-        ##===============================================
-        # Gradient with respect to velocity, term T2Va
-        ##===============================================
-        ## FMM ordering 
-        T2Va = transpose( dus_dva ) * ∂ψ∂up_∂up∂us 
-        #T2Va = transpose(lambda_fmmord_coarse) * tmpdfidva
-        ## (i,j) indices of the source points
-        ijksrcreg = fmmvars.srcboxpar.ijksrc
-
-        ## add contribution to the gradient
-        for i=1:length(T2Va)
-            ijkpt .= ijksrcreg[i,:]
-            igr = cart2lin(ijkpt,grsize)
-            gradvel1[igr] += T2Va[i]
-        end
-
-        ##===============================================
-        # Gradient with respect to velocity, term T1Va 
-        ##===============================================
-        ## FMM ordering
-        tmpT1Va = transpose( dus_dva) * ∂ψ_∂u_s 
-        for i=1:length(tmpT1Va)
-            ijkpt .= ijksrcreg[i,:]
-            igr = cart2lin(ijkpt,grsize)
-            gradvel1[igr] += tmpT1Va[i]
-        end
-
-    end
-    
     return misfit1src
 end
 
 ##############################################################################
 
-function solveadjointeq(twoDttDR::Vector{VecSPDerivMat},rhs::AbstractVecOrMat{Float64})
-
-    #===========================================
-    ###  !!! REMARK from SparseArrays:  !!! ####
-    ============================================
-    The row indices in every column NEED to be SORTED. If your 
-    SparseMatrixCSC object contains unsorted row indices, one quick way 
-    to sort them is by doing a double transpose.
-
-    # struct SparseMatrixCSC{Tv,Ti<:Integer} <: AbstractSparseMatrixCSC{Tv,Ti}
-    #     m::Int                  # Number of rows
-    #     n::Int                  # Number of columns
-    #     colptr::Vector{Ti}      # Column j is in colptr[j]:(colptr[j+1]-1)
-    #     rowval::Vector{Ti}      # Row indices of stored values
-    #     nzval::Vector{Tv}       # Stored values, typically nonzeros
-    # end
-
-    ============================================#
-    
-    Ni = twoDttDR[1].Nsize[1]
-    Nj = twoDttDR[1].Nsize[2]
-    tmplhs = spzeros(Ni,Nj)
-    ## We have a CSR matrix as vectors, we need a *transpose* of it,
-    ##  so we construct directly a CSC by *exchanging* i and j indices
-    Ndim = length(twoDttDR)
-    for d=1:Ndim
-        Nnnz = twoDttDR[d].Nnnz[]
-        # Transpose the matrices and add them
-        tmplhs .+= SparseMatrixCSC(Nj,Ni,twoDttDR[d].iptr[1:Ni+1],
-                                   twoDttDR[d].j[1:Nnnz],twoDttDR[d].v[1:Nnnz])
+@inline function _stencil_contrib(ttime::Array{Float64}, status_m::UInt8, code::Int8,
+                                  m::Int64, stride::Int64, inv_dh::Float64)
+    if code == Int8(0) || status_m < 0x02
+        return 0.0, 0, 0.0, 0, 0.0
     end
-        
-    ## make sure it's recognised as upper triangular...
-    lhs = UpperTriangular(tmplhs)
-
-    ## OLD stuff...
-    # ## WARNING! Using copy(transpose(...)) to MATERIALIZE the transpose, otherwise
-    # ##   the solver (\) does not use the correct sparse algo for matrix division
-    # tmplhs = copy(transpose( (2.0.*Diagonal(Dx*tt)*Dx) .+ (2.0.*Diagonal(Dy*tt)*Dy) ))
-    # lhs = UpperTriangular(tmplhs)
-
-    ############################################################
-    ##  solve the linear system to get the adjoint variable
-    ############################################################
-    lambda_fmmord_coarse = lhs\rhs
-
-    return lambda_fmmord_coarse
+    signcod = code < Int8(0) ? 1 : -1
+    sgn_inv_dh = signcod * inv_dh
+    @inbounds t0 = ttime[m]
+    i1 = m + signcod * stride
+    @inbounds t1 = ttime[i1]
+    if abs(code) == Int8(1)
+        c0 = -sgn_inv_dh
+        c1 =  sgn_inv_dh
+        du = c0 * t0 + c1 * t1
+        two_du = 2.0 * du
+        return two_du * c0, i1, two_du * c1, 0, 0.0
+    else
+        i2 = m + 2 * signcod * stride
+        @inbounds t2 = ttime[i2]
+        c0 = -1.5 * sgn_inv_dh
+        c1 =  2.0 * sgn_inv_dh
+        c2 = -0.5 * sgn_inv_dh
+        du = c0 * t0 + c1 * t1 + c2 * t2
+        two_du = 2.0 * du
+        return two_du * c0, i1, two_du * c1, i2, two_du * c2
+    end
 end
-
-
-##############################################################################
-
-function computestuff_finegrid!(fmmvars,adjvars,grd,srcrefvars)
-
-    #                                                                       #
-    # * * * ALL stuff must be in FMM order (e.g., fmmord.ttime) !!!! * * *  #
-    #                                                                       #
-
-    ## find the last value of traveltime computed in the fine grid
-    ##    (The fine grid stop when hitting a boundary...)
-    ## number of model parameters (== computed traveltimes)
-    Naccpts = adjvars.fmmord.lastcomputedtt[]
-    @assert findfirst( adjvars.fmmord.ttime .< 0.0)-1 == Naccpts
-    ## extract computed traveltime values
-    tt_fmmord = adjvars.fmmord.ttime[1:Naccpts]
-    onsrccols = adjvars.fmmord.onsrccols[1:Naccpts]
-    nptsonsrc = count(onsrccols)
-    @assert length(onsrccols)==length(tt_fmmord)
-    ## bool array of grid points (in FMM order) on h (u_s) points
-    onHpts = adjvars.fmmord.onhpoints[1:Naccpts]  #[node]
-
-    ## indices of coinciding with u_s (h)
-    idxonHpts = findall(onHpts) # get all "true" values
-    Nhpts = length(idxonHpts)
-
-    # To reorder lambda from fmmord to original grid...
-    idxconv = adjvars.idxconv
-    grsize = idxconv.grsize
-    Ndim = length(grsize)
-
-    ###########################################
-    H_i = zeros(Int64,Nhpts)
-    H_j = zeros(Int64,Nhpts)
-    H_v = zeros(Float64,Nhpts)
-
-    ############################################################
-    ## Define the projection operator H in the fine grid
-    ## 
-    ## Since the "receivers" are all exactly on grid points (h),
-    ##  conciding with the coarse grid, we don't need to
-    ##  perform any interpolation.
-    ############################################################
-    q::Int64=1    
-    for l=1:Nhpts
-        # The "onhpoints" are already in fmm order
-        jfmmord = idxonHpts[l]
-        # the order for P is:
-        #   rows: according to coordrec, stdobs, pickobs
-        #   columns: according to the FMM order
-        ## P[r,jfmmord] =
-        H_i[q] = l
-        H_j[q] = jfmmord
-        H_v[q] = 1.0
-        q+=1
-    end
-    H = sparse(H_i,H_j,H_v,Nhpts,Naccpts)
-        
-    ###########################################
-    #  Derivatives (along x,y,z) matrices, row-deficient
-    Deriv = adjvars.fmmord.Deriv
-
-    ################################
-    ##   left hand side adj eq.
-    ################################
-    ## compute the lhs terms
-    twoDttDR = Vector{VecSPDerivMat}(undef,Ndim)
-    twoDttDS = Vector{SparseMatrixCSC}(undef,Ndim)
-    for d=1:Ndim
-        twoDttDR[d],twoDttDS[d] = calc2diagDttD(Deriv[d],tt_fmmord,onsrccols)
-    end
-
-    #######################################################
-    ##  right hand side adj eq. == -(adjoint source)^T
-    #######################################################
-    # bool vector with false for src columns
-    #    only part of the rectangular fine grid has been used, so [1:Naccpts]
-    rq = .!onsrccols
-    H_Breg = H[:,rq] # remove columns
-    H_Areg = H[:,onsrccols]
-    ## DO make a copy to materialize the transpose and
-    ##   allow the "\" to use the right algorithm
-    rhs = copy( - transpose(H_Breg) )
-
-    #####################################
-    ##   Solve the adjoint equation
-    #####################################
-    lambda_fmmord_fine = solveadjointeq(twoDttDR,rhs)
-    # deriv. of the implicit forw. mod. w.r.t. u_s, FMM ordering
-    ∂gi_∂taus = sum( twoDttDS )
-    #  deriv. of u_h w.r.t. τ_s
-    ∂u_h_dtau_s = transpose(lambda_fmmord_fine ) * ∂gi_∂taus
-
-
-    return lambda_fmmord_fine,∂u_h_dtau_s,H_Areg 
-end
-
-####################################################################
-
-function calc_duh_dva_finegrid!(lambda_fmmord_fine,
-                                H_Areg,
-                                ∂u_h_dtau_s,
-                                fmmvars,
-                                adjvars,
-                                srcrefvars)
-
-    Naccpts = adjvars.fmmord.lastcomputedtt[]
-    onsrccols = adjvars.fmmord.onsrccols[1:Naccpts]
-    nptsonsrc = count(onsrccols)
-    Nptsoffsrc = Naccpts-nptsonsrc
-    onHpts = adjvars.fmmord.onhpoints[1:Naccpts]  #[node]
-    ## indices of coinciding with u_s (h)
-    idxonHpts = findall(onHpts) # get all "true" values
-    Nhpts = length(idxonHpts)
-    idxconv = adjvars.idxconv
-
-    @assert size(lambda_fmmord_fine,1)==Nptsoffsrc
-    @assert size(lambda_fmmord_fine,2)==Nhpts
-
-
-    ##========================================
-    ##  Compute the T2Wb term
-    ##========================================
-    ## The gradient in the fine grid is not a rectangular grid but it
-    ##    depends on when the FMM has stopped (so a vector with 'Naccpts'
-    ##    entries, not a 2D array)
-    duh_dwq = zeros(Nhpts,Naccpts)
-    
-    for p=1:Nptsoffsrc
-        # The following two lines (p+nptsonsrc) is a way to map the
-        #  "full" indices to the "reduced" set of indices (no source region)
-        iorig = idxconv.lfmm2grid[p+nptsonsrc] # skip pts on src
-        # # get the i,j indices for vel and grad
-        # lin2cart!(iorig,grsize,ijkpt)
-        # i,j = ijkpt
-        p2 = p+nptsonsrc
-        for h=1:Nhpts
-            # get the contribution of T2Wb to the gradient
-            duh_dwq[h,p2] = 2.0 * lambda_fmmord_fine[p,h] / srcrefvars.velcart_fine[iorig]^3
-        end
-    end
-
-    ## source box parameters
-    velcorn  = fmmvars.srcboxpar.velcorn
-    distcorn = fmmvars.srcboxpar.distcorn
-    #ijksrcreg = fmmvars.srcboxpar.ijksrc
-
-    ## derivative of \tau_s w.r.t. w_a
-    dtaus_dwa = - diagm(distcorn) .* (1.0./velcorn.^2) # Hadamard product!
-
-    ##========================================
-    ## Compute the T2Wa term 
-    ##======================================== 
-    ## FMM ordering for ∂gi_∂taus!!!
-    #tmpdgidwa = ∂gi_∂taus * dtaus_dwa  
-    ## FMM ordering for lambda_fmmord!!!
-    #T2Vc = transpose(lambda_fmmord_fine) * tmpdgidwa
-    T2Wa = ∂u_h_dtau_s * dtaus_dwa
-
-    ## add contribution to the gradient in the fine grid
-    for p=1:nptsonsrc #size(T2Vc,2)
-        for h=1:Nhpts #size(T2Vc,1)
-            duh_dwq[h,p] += T2Wa[h,p]
-        end
-    end
-
-    ##========================================
-    ## Compute the T1Wa term 
-    ##========================================
-    T1Wa = H_Areg * dtaus_dwa
-    for p=1:nptsonsrc
-        for h=1:Nhpts
-            duh_dwq[h,p] += T1Wa[h,p]
-        end
-    end
-    
-    ##========================================
-    ## Compute dwq/dwa
-    ##========================================
-    # filter grid point which have been actually used 
-    dwq_dva = zeros(Naccpts,Nhpts)
-    nneigh = srcrefvars.nearneigh_oper
-    ##
-    for (j,q) in enumerate(idxonHpts)
-
-        tmpqorig = idxconv.lfmm2grid[q]
-        qorig = srcrefvars.nearneigh_idxcoarse[tmpqorig]        
-
-        for p=1:Naccpts
-            #  use the "full" indices (including points on source)
-            porig = idxconv.lfmm2grid[p]
-            ## extract the proper elements from the interpolation
-            ##   matrix in FMM order
-            dwq_dva[p,j] = nneigh[porig,qorig]
-        end
-
-    end
-
-    ##========================================
-    ## duh_dva
-    ##========================================
-    duh_dva = duh_dwq * dwq_dva
-
-    return duh_dva
-end
-
-#######################################################################################
 
 """
-$(TYPEDSIGNATURES)
+    solve_adjoint_grid!(adj_grid, ttime, status, adjvars, grd)
 
-Calculates the following maintaining the sparse structure:
-     2 * diag(D * tt) * Dr
+Matrix-free causal backward substitution solving `L^T λ = rhs` directly on the grid in
+reverse FMM acceptance order (`lastcomputedtt` down to `naccinit + 1`), simultaneously
+scattering `-(∂f/∂u_s)^T λ` onto the initial source-box nodes.
 """
-function calc2diagDttD(vecD::VecSPDerivMat,tt::Vector{Float64},
-                         onsrccols::Vector{Bool})
-    # Remark: equivalent to CSR format 
+function solve_adjoint_grid!(adj_grid::Vector{Float64},
+                             ttime::Array{Float64,2},
+                             status::Array{UInt8,2},
+                             adjvars::AdjointVars2D,
+                             grd::Grid2DCart)
+    n1, _ = grd.grsize
+    inv_h = 1.0 / grd.hgrid
+    lfmm2grid = adjvars.lfmm2grid
+    codeDeriv = adjvars.codeDeriv
+    nstart = adjvars.lastcomputedtt[]
+    nstop  = adjvars.naccinit[] + 1
 
-    ##
-    ## Calculates the following in place, maintaining the sparse structure:
-    ##   2*diag(Dx*tt)*Dxr 
-    ##
-
-    # ## CSR matrix-vector product
-    # tmp1 = zeros(nrows)
-    # for i=1:nrows
-    #     # pi=pointers to column indices
-    #     for l=vecD.pi[i]:vecD.pi[i+1]-1
-    #         j = vecD.j[l]
-    #         # dot product
-    #         tmp1[i] += vecD.v[l]*tt[j]
-    #     end
-    # end
-
-    # size of D^x or D^y
-    nrows,ncols = vecD.Nsize[1],vecD.Nsize[2]
-    # number of rows of D^xr, D^yr, both row and col deficient
-    nsrcpts = count(onsrccols)
-    ncolsR = ncols - nsrcpts
-
-    #############################################
-    ## for grad w.r.t. velocity
-    # Derivative (along x) matrix, row- *and* column-deficient
-    ## ncolidx = vecD.Nnnz[] - nsrcpts #  <<--- OLD
-    #ncolidx = ncols - nsrcpts  #  <<--- NEW
-    Nnnz = vecD.Nnnz[]
-
-    two_Dtt_DR = VecSPDerivMat( iptr=zeros(Int64,nrows+1), j=zeros(Int64,Nnnz),
-                                v=zeros(Nnnz), Nsize=[nrows,ncolsR] )
-    #############################################
-    
-    # mapping of column number from full to column reduced
-    idxrowred = zeros(Int64,length(onsrccols))
-    q = 0
-    for p=1:length(onsrccols)
-        if onsrccols[p]
-            idxrowred[p] = q
-        else
-            q+=1
-            idxrowred[p] = q
+    @inbounds for fmm_idx = nstart:-1:nstop
+        m = lfmm2grid[fmm_idx]
+        st_m = status[m]
+        dx0, ix1, wx1, ix2, wx2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_h)
+        dy0, iy1, wy1, iy2, wy2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_h)
+        λ_m = adj_grid[m] / (dx0 + dy0)
+        adj_grid[m] = λ_m
+        if ix1 != 0
+            adj_grid[ix1] -= wx1 * λ_m
+            if ix2 != 0
+                adj_grid[ix2] -= wx2 * λ_m
+            end
         end
-    end
-    
-    #############################################
-    ## for grad w.r.t. source loc calculations
-    #twoDttDS = zeros(eltype(vecD.v),nrows,nsrcpts)
-    DS_i = Vector{Int64}(undef,Nnnz)
-    DS_j = Vector{Int64}(undef,Nnnz)
-    DS_val = Vector{Float64}(undef,Nnnz)
-    #############################################
-
-    l3=0
-    ## CSR matrix-vector product
-    for i=1:nrows  # rows
-
-        ## pre-compute Dx * tt 
-        tmp1 = 0.0
-        for l=vecD.iptr[i]:vecD.iptr[i+1]-1
-            j = vecD.j[l]
-            # dot product
-            tmp1 += vecD.v[l]*tt[j]
-        end
-
-        ## init the next row pointer
-        two_Dtt_DR.iptr[i+1] = two_Dtt_DR.iptr[i]
-       
-        ## l2 runs on the column-reduced matrix DR
-        l2 = two_Dtt_DR.iptr[i]-1 
-
-        for l=vecD.iptr[i]:vecD.iptr[i+1]-1 # columns
-            j = vecD.j[l]    # column index
-
-            ## scale all rows by 2*tmp1 excluding certain columns
-            if onsrccols[j]==false
-                ############################################################### 
-                ##  Computation of 2*D*tt*DR for the adjoint variable lambda
-                ###############################################################
-                # perform the calculation only if we are not on a source point
-                #   in order to remove the columns corresponding to the source
-                #   points
-
-                # populate the row-reduced matrix two_Dtt_DR
-                two_Dtt_DR.iptr[i+1] += 1
-                l2 += 1
-                two_Dtt_DR.j[l2] = idxrowred[j]
-                ## 2*diag(D*tt)*DR
-                two_Dtt_DR.v[l2] = 2.0 * tmp1 * vecD.v[l]
-                # update pointers
-                two_Dtt_DR.Nnnz[] += 1
-                two_Dtt_DR.lastrowupdated[] = i # this must stay here (this if and for loop)!
-
-            elseif onsrccols[j]
-                ################################################################## 
-                ##  Computation of 2*D*tt*DS for the grad w.r.t. source position
-                ##################################################################
-                js = count(onsrccols[1:j])
-                ## old way, dense matrix
-                #twoDttDS[i,js] = 2.0 * tmp1 * vecD.v[l]
-                ## create a sparse matrix
-                l3 += 1
-                DS_i[l3] = i
-                DS_j[l3] = js
-                DS_val[l3] = 2.0 * tmp1 * vecD.v[l]
+        if iy1 != 0
+            adj_grid[iy1] -= wy1 * λ_m
+            if iy2 != 0
+                adj_grid[iy2] -= wy2 * λ_m
             end
         end
     end
-
-    ## create the sparse matrix
-    twoDttDS = sparse(DS_i[1:l3],DS_j[1:l3],DS_val[1:l3],nrows,nsrcpts)
-
-    return two_Dtt_DR,twoDttDS
+    return nothing
 end
 
+function solve_adjoint_grid!(adj_grid::Vector{Float64},
+                             ttime::Array{Float64,2},
+                             status::Array{UInt8,2},
+                             adjvars::AdjointVars2D,
+                             grd::Grid2DSphere)
+    n1, _ = grd.grsize
+    inv_dr = 1.0 / grd.Δr
+    dθ_rad = deg2rad(grd.Δθ)
+    lfmm2grid = adjvars.lfmm2grid
+    codeDeriv = adjvars.codeDeriv
+    nstart = adjvars.lastcomputedtt[]
+    nstop  = adjvars.naccinit[] + 1
 
-##################################################
-
-"""
-$(TYPEDSIGNATURES)
-
- Projection operator P containing interpolation coefficients, ordered according to FMM order.
-"""
-function calcprojttfmmord(ttime::AbstractArray{Float64,N},grd::AbstractGridEik,idxconv::MapOrderGridFMM,
-                          coordrec::AbstractArray{Float64}) where N
-
-    if typeof(grd)<:AbstractGridEik2D
-        simdim = :sim2D
-        Ncoe = 4 
-    elseif typeof(grd)<:AbstractGridEik3D
-        simdim = :sim3D
-        Ncoe = 8
-    else
-        error("calcprojttfmmord(): Wrong grd argument.")
-    end
-
-    # calculate the coefficients and their indices using bilinear interpolation
-    nmodpar = length(ttime)
-    nrec = size(coordrec,1)
-    P_i = zeros(Int64,nrec*Ncoe)
-    P_j = zeros(Int64,nrec*Ncoe)
-    P_v = zeros(nrec*Ncoe)
-
-    q::Int64=1
-    for r=1:nrec
-
-        if simdim==:sim2D 
-            coeff,_,ijcoe = bilinear_interp( ttime,grd,view(coordrec,r,:),
-                                             outputcoeff=true )
-        elseif simdim==:sim3D 
-            coeff,_,ijkcoe = trilinear_interp( ttime,grd,view(coordrec,r,:),
-                                              outputcoeff=true )
-        end
-
-        #Ncoe = length(coeff)
-        @assert Ncoe==length(coeff)
-        for l=1:Ncoe
-
-            # convert (i,j) from original grid to fmmord
-            if simdim==:sim2D
-                iorig = cart2lin(ijcoe[l,:],idxconv.grsize)
-            elseif simdim==:sim3D
-                iorig = cart2lin(ijkcoe[l,:],idxconv.grsize)
+    @inbounds for fmm_idx = nstart:-1:nstop
+        m = lfmm2grid[fmm_idx]
+        st_m = status[m]
+        i_rad = rem(m - 1, n1) + 1
+        inv_darc = 1.0 / (grd.r[i_rad] * dθ_rad)
+        dx0, ix1, wx1, ix2, wx2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr)
+        dy0, iy1, wy1, iy2, wy2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_darc)
+        λ_m = adj_grid[m] / (dx0 + dy0)
+        adj_grid[m] = λ_m
+        if ix1 != 0
+            adj_grid[ix1] -= wx1 * λ_m
+            if ix2 != 0
+                adj_grid[ix2] -= wx2 * λ_m
             end
-
-            # get index in fmm order
-            jfmmord = idxconv.lgrid2fmm[iorig] 
-
-            # the order for P is:
-            #   rows: according to coordrec, stdobs, pickobs
-            #   columns: according to the FMM order
-            ## P[r,jfmmord] =
-            P_i[q] = r
-            P_j[q] = jfmmord
-            P_v[q] = coeff[l]
-            q+=1
         end
-
+        if iy1 != 0
+            adj_grid[iy1] -= wy1 * λ_m
+            if iy2 != 0
+                adj_grid[iy2] -= wy2 * λ_m
+            end
+        end
     end
-    
-    P = sparse(P_i,P_j,P_v,nrec,nmodpar)
-    return P
+    return nothing
 end
 
-#############################################
+function solve_adjoint_grid!(adj_grid::Vector{Float64},
+                             ttime::Array{Float64,3},
+                             status::Array{UInt8,3},
+                             adjvars::AdjointVars3D,
+                             grd::Grid3DCart)
+    n1, n2, _ = grd.grsize
+    n1n2 = n1 * n2
+    inv_h = 1.0 / grd.hgrid
+    lfmm2grid = adjvars.lfmm2grid
+    codeDeriv = adjvars.codeDeriv
+    nstart = adjvars.lastcomputedtt[]
+    nstop  = adjvars.naccinit[] + 1
 
-"""
-$(TYPEDSIGNATURES)
-
- Set the coefficients (elements) of the derivative matrices in the x and y directions.
-"""
-function setcoeffderiv!(D::VecSPDerivMat,status::Array,irow::Integer,idxconv::MapOrderGridFMM,
-                        codeDeriv_orig::Array{Int64,2},allcoeff::CoeffDerivatives,ijkpt::AbstractVector,
-                        colinds::AbstractVector{Int64},colvals::AbstractVector{Float64},
-                        idxperm::AbstractVector{Int64},
-                        nptsfixedtt::Integer;
-                        axis::Symbol, simtype::Symbol)
-
-    # get the linear index in the original grid
-    iptorig = idxconv.lfmm2grid[irow+nptsfixedtt]
-    # get the (i,j) indices in the original grid
-    grsize = idxconv.grsize
-    Ndim = length(grsize)
-    ijkpt = MVector{Ndim,Int64}(undef)
-    lin2cart!(iptorig,grsize,ijkpt)
-
-    ##=======================
-    # ## OLD version
-    # # get the codes of the derivatives (+1,-2,...)
-    # # extract codes for X and Y
-    # codex,codey = codeDxy_orig[iptorig,1],codeDxy_orig[iptorig,2]
-
-    ##=======================
-    ## NEW version
-    ## If and only if the point has been accepted, then get the codes
-    if status[iptorig]==2
-        # get the codes of the derivatives (+1,-2,...)
-        # extract codes for X and Y
-        #codex,codey = codeDeriv_orig[iptorig,1],codeDeriv_orig[iptorig,2]
-        codexyz = codeDeriv_orig[iptorig,:]
-    else
-        codexyz = SVector(0,0,0)
-    end
-    
-    ## row stuff
-    ## they must to be zeroed/filled every time!
-    tmi = typemax(eltype(colinds)) # highest possible value for given type
-    colinds .= tmi # for permsort!() to work with only 2 out of 3 elements
-    colvals .= 0.0
-    idxperm .= 0
-    
-    ##
-    whXYZ  = MVector{Ndim,Int64}(undef)
-    ijkcoe = MVector{Ndim,Int64}(undef)
-
-    # zero whXYZ!
-    whXYZ  .= 0
-    if axis==:X
-        if codexyz[1]==0
-            ## no derivatives have been used, so no element will
-            ##  be added, but the row counter will increase...
-            nnzcol = 0
-            addrowCSRmat!(D,irow,colinds,colvals,nnzcol)
-            return
-        else
-            code = codexyz[1]
-            whXYZ[1] = 1
-        end
-
-    elseif axis==:Y
-        if codexyz[2]==0
-            ## no derivatives have been used, so no element will
-            ##  be added, but the row counter will increase...
-            nnzcol = 0
-            addrowCSRmat!(D,irow,colinds,colvals,nnzcol)
-            return
-        else        
-            code = codexyz[2]
-            whXYZ[2] = 1
-        end
-        
-    elseif axis==:Z
-        if codexyz[3]==0
-            ## no derivatives have been used, so no element will
-            ##  be added, but the row counter will increase...
-            nnzcol = 0
-            addrowCSRmat!(D,irow,colinds,colvals,nnzcol)
-            return
-        else        
-            code = codexyz[3]
-            whXYZ[3] = 1
-        end
- 
-    else
-        error("setcoeffderiv2D(): if axis==:X ...")
-    end
-    
-    # we skip points on source, so there must always be derivatives
-    if all(code.==0)
-        error("setcoeffderiv2D: code==[0,0,0]")
-    end
-
-    # at this point abs(code) can only be 1 or 2
-    abscode = abs(code)
-    nnzcol = abscode+1 # max 3
-    signcod = -sign(code) ## - ???
-    ## select first or second order coefficients
-    if abscode==1
-        coeff = allcoeff.firstord
-    elseif abscode==2
-        coeff = allcoeff.secondord
-    end   
-
-    if simtype==:cartesian
-        ## store coefficients in the struct for sparse matrices
-        ##  loop over each single element of the stencil
-        for p=1:nnzcol 
-            # i = igrid + whX*signcod*(p-1)  # start from 0  (e.g., 0,+1,+2)
-            # j = jgrid + whY*signcod*(p-1)  # start from 0  (e.g., 0,-1)
-            ijkcoe .= ijkpt .+ (whXYZ .* signcod*(p-1))
-            mycoeff = signcod * coeff[p]
-            ##
-            #iorig = cart2lin2D(i,j,nx)
-            iorig = cart2lin(ijkcoe,grsize)
-            ifmmord = idxconv.lgrid2fmm[iorig] 
-            ##
-            colinds[p] = ifmmord
-            colvals[p] = mycoeff
-        end
-
-    elseif simtype==:spherical
-        ## store coefficients in the struct for sparse matrices
-        for p=1:nnzcol 
-            # i = igrid + whX*signcod*(p-1)  # start from 0  (e.g., 0,+1,+2)
-            # j = jgrid + whY*signcod*(p-1)  # start from 0  (e.g., 0,-1)
-            ijkcoe .= ijkpt .+ (whXYZ .* signcod*(p-1))
-            mycoeff = signcod * coeff[p]
-            
-            if axis==:X
-                mycoeff = signcod * coeff[p]
-            elseif axis==:Y
-                # in this case coeff depends on radius (index i)
-                mycoeff = signcod * coeff[ijkcoe[1],p]
-            elseif axis==:Z
-                error("setcoeffderiv!(): :Z axis not yet implemented for spherical stuff.")
-                # # in this case coeff depends on radius (index i)
-                # mycoeff = signcod * coeff[i,p]
+    @inbounds for fmm_idx = nstart:-1:nstop
+        m = lfmm2grid[fmm_idx]
+        st_m = status[m]
+        dx0, ix1, wx1, ix2, wx2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_h)
+        dy0, iy1, wy1, iy2, wy2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_h)
+        dz0, iz1, wz1, iz2, wz2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, n1n2, inv_h)
+        λ_m = adj_grid[m] / (dx0 + dy0 + dz0)
+        adj_grid[m] = λ_m
+        if ix1 != 0
+            adj_grid[ix1] -= wx1 * λ_m
+            if ix2 != 0
+                adj_grid[ix2] -= wx2 * λ_m
             end
-            ##
-            #iorig = cart2lin2D(i,j,nx)
-            iorig = cart2lin(ijkcoe,grsize)
-            ifmmord = idxconv.lgrid2fmm[iorig]
-            ##
-            colinds[p] = ifmmord
-            colvals[p] = mycoeff
-        end       
-
+        end
+        if iy1 != 0
+            adj_grid[iy1] -= wy1 * λ_m
+            if iy2 != 0
+                adj_grid[iy2] -= wy2 * λ_m
+            end
+        end
+        if iz1 != 0
+            adj_grid[iz1] -= wz1 * λ_m
+            if iz2 != 0
+                adj_grid[iz2] -= wz2 * λ_m
+            end
+        end
     end
-    
-    ##########################################
-    ## Add one entire row at a time!
-    ##########################################
-    ## the following is needed because in Julia's CSR format the
-    ##    row indices in every column NEED to be SORTED!
-    sortperm!(idxperm,colinds)
-    colinds .= colinds[idxperm]
-    colvals .= colvals[idxperm]
-    addrowCSRmat!(D,irow,colinds,colvals,nnzcol)
+    return nothing
+end
 
-    return
+function solve_adjoint_grid!(adj_grid::Vector{Float64},
+                             ttime::Array{Float64,3},
+                             status::Array{UInt8,3},
+                             adjvars::AdjointVars3D,
+                             grd::Grid3DSphere)
+    nr, nθ, _ = grd.grsize
+    nr_nθ = nr * nθ
+    inv_dr = 1.0 / grd.Δr
+    dθ_rad = deg2rad(grd.Δθ)
+    dφ_rad = deg2rad(grd.Δφ)
+    lfmm2grid = adjvars.lfmm2grid
+    codeDeriv = adjvars.codeDeriv
+    nstart = adjvars.lastcomputedtt[]
+    nstop  = adjvars.naccinit[] + 1
+
+    @inbounds for fmm_idx = nstart:-1:nstop
+        m = lfmm2grid[fmm_idx]
+        st_m = status[m]
+        _, rem_rθ = divrem(m - 1, nr_nθ)
+        j0, i0 = divrem(rem_rθ, nr)
+        ri = grd.r[i0 + 1]
+        inv_darc_θ = 1.0 / (ri * dθ_rad)
+        inv_darc_φ = 1.0 / (ri * sind(grd.θ[j0 + 1]) * dφ_rad)
+
+        dx0, ix1, wx1, ix2, wx2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr)
+        dy0, iy1, wy1, iy2, wy2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, nr, inv_darc_θ)
+        dz0, iz1, wz1, iz2, wz2 = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, nr_nθ, inv_darc_φ)
+        λ_m = adj_grid[m] / (dx0 + dy0 + dz0)
+        adj_grid[m] = λ_m
+        if ix1 != 0
+            adj_grid[ix1] -= wx1 * λ_m
+            if ix2 != 0
+                adj_grid[ix2] -= wx2 * λ_m
+            end
+        end
+        if iy1 != 0
+            adj_grid[iy1] -= wy1 * λ_m
+            if iy2 != 0
+                adj_grid[iy2] -= wy2 * λ_m
+            end
+        end
+        if iz1 != 0
+            adj_grid[iz1] -= wz1 * λ_m
+            if iz2 != 0
+                adj_grid[iz2] -= wz2 * λ_m
+            end
+        end
+    end
+    return nothing
 end
 
 ##############################################################################
 
-function addrowCSRmat!(D::VecSPDerivMat,irow::Integer,colinds::AbstractVector{<:Integer},
-                       colvals::AbstractVector{<:Float64},nnzcol::Integer)
+function calcgrads_singlesrc!(gradvel1::Array{Float64,N},
+                              gradsrcpos1::AbstractVector{Float64},
+                              fmmvars::F,
+                              adjvars::A,
+                              xyzsrc::AbstractVector{Float64},
+                              xyzrecs::AbstractMatrix{Float64},
+                              pickobs::AbstractVector{Float64},
+                              stdobs::AbstractVector{Float64},
+                              velcart::Array{Float64,N},
+                              grd::G,
+                              whichgrad::Symbol,
+                              refinearoundsrc::Bool;
+                              fmmvars_fine::FF=nothing,
+                              adjvars_fine::AF=nothing,
+                              grd_fine::GF=nothing,
+                              srcrefvars::SR=nothing
+                              ) where {N, F<:AbstractFMMVars, A<:AbstractAdjointVars,
+                                       G<:AbstractGridEik,
+                                       FF<:Union{AbstractFMMVars,Nothing},
+                                       AF<:Union{AbstractAdjointVars,Nothing},
+                                       GF<:Union{AbstractGridEik,Nothing},
+                                       SR<:Union{AbstractSrcRefinVars,Nothing}}
 
-    @assert D.lastrowupdated[]==irow-1
-    # set 1 to first entry
-    if irow==1
-        D.iptr[irow] = 1
+    need_vel = (whichgrad == :gradvel) || (whichgrad == :gradvelandsrcloc)
+    need_src = (whichgrad == :gradsrcloc) || (whichgrad == :gradvelandsrcloc)
+
+    if need_vel
+        fill!(gradvel1, 0.0)
     end
-    # count total nnz values
-    D.Nnnz[] += nnzcol 
-    # update col pointer
-    D.iptr[irow+1] = D.iptr[irow] + nnzcol
 
-    # if there are values, then add them
-    for p=1:nnzcol
-        j = D.iptr[irow]-1+p
-        D.j[j] = colinds[p]
-        D.v[j] = colvals[p]
+    adj_grid = adjvars.adj_grid
+    fill!(adj_grid, 0.0)
+
+    ## 1. Receiver residuals & -∂ψ/∂u adjoint RHS
+    misfit1src = accum_receivers_and_misfit!(adj_grid, fmmvars.ttime, grd, xyzrecs, pickobs, stdobs)
+
+    ## 2. Coarse-grid matrix-free causal adjoint sweep
+    solve_adjoint_grid!(adj_grid, fmmvars.ttime, fmmvars.status, adjvars, grd)
+
+    Nacc_coarse = adjvars.lastcomputedtt[]
+    nptsonsrc   = adjvars.naccinit[]
+    lfmm2grid   = adjvars.lfmm2grid
+
+    ## Total sensitivity g_coarse = ∂ψ/∂u_s + λ^T (∂f/∂u_s) at coarse source nodes
+    g_coarse = Vector{Float64}(undef, nptsonsrc)
+    @inbounds for s = 1:nptsonsrc
+        g_coarse[s] = -adj_grid[lfmm2grid[s]]
     end
-    D.lastrowupdated[] = irow
 
-    return
+    ## T2Vb contribution on off-source coarse nodes
+    if need_vel
+        @inbounds for fmm_idx = (nptsonsrc + 1):Nacc_coarse
+            iorig = lfmm2grid[fmm_idx]
+            v = velcart[iorig]
+            gradvel1[iorig] = 2.0 * adj_grid[iorig] / (v * v * v)
+        end
+    end
+
+    ## 3. Source region sensitivities (direct vs. refined fine-grid adjoint)
+    if !refinearoundsrc
+        srcbox = fmmvars.srcboxpar::SourceBoxParams
+        if need_src
+            calc_gradsrc_box!(gradsrcpos1, srcbox, grd, g_coarse)
+        end
+        if need_vel
+            accum_gradvel_srcbox!(gradvel1, size(velcart), srcbox, g_coarse)
+        end
+    else
+        ## Single-vector fine-grid adjoint seeded directly by g_coarse
+        adj_fine = adjvars_fine.adj_grid
+        fill!(adj_fine, 0.0)
+
+        Nacc_fine = adjvars_fine.lastcomputedtt[]
+        nptsonsrc_fine = adjvars_fine.naccinit[]
+        lfmm2grid_fine = adjvars_fine.lfmm2grid
+        onhpoints_fine = adjvars_fine.onhpoints
+        nearneigh_idxcoarse = srcrefvars.nearneigh_idxcoarse
+
+        if need_vel
+            ncoarse_win = prod(srcrefvars.grsize_window_coarse)
+            coarse2h = zeros(Int64, ncoarse_win)
+        end
+
+        h_idx = 0
+        @inbounds for fmm_idx = 1:Nacc_fine
+            if onhpoints_fine[fmm_idx]
+                h_idx += 1
+                m_fine = lfmm2grid_fine[fmm_idx]
+                adj_fine[m_fine] = -g_coarse[h_idx]
+                if need_vel
+                    coarse2h[nearneigh_idxcoarse[m_fine]] = h_idx
+                end
+            end
+        end
+        @assert h_idx == nptsonsrc
+
+        solve_adjoint_grid!(adj_fine, fmmvars_fine.ttime, fmmvars_fine.status, adjvars_fine, grd_fine)
+
+        g_tau = Vector{Float64}(undef, nptsonsrc_fine)
+        @inbounds for s = 1:nptsonsrc_fine
+            g_tau[s] = -adj_fine[lfmm2grid_fine[s]]
+        end
+
+        srcbox_fine = fmmvars_fine.srcboxpar::SourceBoxParams
+        if need_src
+            calc_gradsrc_box!(gradsrcpos1, srcbox_fine, grd_fine, g_tau)
+        end
+
+        if need_vel
+            grad_h = zeros(Float64, nptsonsrc)
+            vel_fine = srcrefvars.velcart_fine
+
+            ## Off-source fine-grid velocity sensitivity (T2Wb) projected onto coarse nodes
+            @inbounds for fmm_idx = (nptsonsrc_fine + 1):Nacc_fine
+                porig = lfmm2grid_fine[fmm_idx]
+                j = coarse2h[nearneigh_idxcoarse[porig]]
+                if j > 0
+                    w = vel_fine[porig]
+                    grad_h[j] += 2.0 * adj_fine[porig] / (w * w * w)
+                end
+            end
+
+            ## Fine source-box velocity sensitivity (T1Wa + T2Wa) projected onto coarse nodes
+            velcorn_f    = srcbox_fine.velcorn
+            distcorn_f   = srcbox_fine.distcorn
+            srcweights_f = srcbox_fine.srcweights
+            sum_dg = 0.0
+            @inbounds for s = 1:nptsonsrc_fine
+                sum_dg += distcorn_f[s] * g_tau[s]
+            end
+            @inbounds for a = 1:nptsonsrc_fine
+                porig = lfmm2grid_fine[a]
+                j = coarse2h[nearneigh_idxcoarse[porig]]
+                if j > 0
+                    va = velcorn_f[a]
+                    qa = -0.5 * (distcorn_f[a] * g_tau[a] + srcweights_f[a] * sum_dg) / (va * va)
+                    grad_h[j] += qa
+                end
+            end
+
+            ## Scatter coarse-source sensitivities into gradvel1
+            ijksrcreg = fmmvars.srcboxpar.ijksrc
+            grsize = size(velcart)
+            if N == 2
+                @inbounds for j = 1:nptsonsrc
+                    igr = cart2lin(ijksrcreg[j, 1], ijksrcreg[j, 2], grsize)
+                    gradvel1[igr] += grad_h[j]
+                end
+            else
+                @inbounds for j = 1:nptsonsrc
+                    igr = cart2lin(ijksrcreg[j, 1], ijksrcreg[j, 2], ijksrcreg[j, 3], grsize)
+                    gradvel1[igr] += grad_h[j]
+                end
+            end
+        end
+    end
+
+    return misfit1src
 end
 
 ##############################################################################
 
 """
-$(TYPEDSIGNATURES)
+    accum_gradvel_srcbox!(gradvel1, grsize, srcboxpar, g)
 
-Calculates the derivative of the misfit function with respect to the traveltime at the initial points around the source ("onsrc").
-    """
-function calc_dus_dsr(lambda_coarse::AbstractArray{Float64},
-                      velcart_coarse::Array{Float64,N},
-                      ∂ψ_∂u_s::AbstractVector{Float64},
-                      srcboxpar_coarse,
-                      grd::AbstractGridEik,
-                      xyzsrc::Vector{Float64} ) where N
-    #                                                                       #
-    # * * * ALL stuff must be in FMM order (e.g., fmmord.ttime) !!!! * * *  #
-    #                                                                       #
-    npts = length(∂ψ_∂u_s)
-    Ndim = ndims(velcart_coarse)
-    #
+Accumulate `(∂u_s / ∂v_a)^T * g` into `gradvel1` in `O(Ncorn)` without allocating the
+`Ncorn × Ncorn` Jacobian matrix.
+"""
+function accum_gradvel_srcbox!(gradvel1::Array{Float64,N},
+                               grsize::NTuple{N,Int64},
+                               srcboxpar::SourceBoxParams,
+                               g::Vector{Float64}) where N
+    velcorn    = srcboxpar.velcorn
+    distcorn   = srcboxpar.distcorn
+    srcweights = srcboxpar.srcweights
+    ijksrc     = srcboxpar.ijksrc
+    Ncorn = length(velcorn)
+
+    sum_dg = 0.0
+    @inbounds for s = 1:Ncorn
+        sum_dg += distcorn[s] * g[s]
+    end
+
+    @inbounds for a = 1:Ncorn
+        va = velcorn[a]
+        qa = -0.5 * (distcorn[a] * g[a] + srcweights[a] * sum_dg) / (va * va)
+        igr = N == 2 ? cart2lin(ijksrc[a, 1], ijksrc[a, 2], grsize) :
+                       cart2lin(ijksrc[a, 1], ijksrc[a, 2], ijksrc[a, 3], grsize)
+        gradvel1[igr] += qa
+    end
+    return nothing
+end
+
+"""
+    calc_dus_dva(srcboxpar::SourceBoxParams)
+
+Compute the Jacobian `∂u_s / ∂v_a` (`Ncorn × Ncorn`) of the initial source-box traveltimes
+`u_s = 0.5 * d_s * (σ_src + 1/v_s)` with respect to the source-box velocities `v_a`.
+"""
+function calc_dus_dva(srcboxpar::SourceBoxParams)
+    velcorn    = srcboxpar.velcorn
+    distcorn   = srcboxpar.distcorn
+    srcweights = srcboxpar.srcweights
+    Ncorn = length(velcorn)
+    dus_dva = zeros(Float64, Ncorn, Ncorn)
+    @inbounds for a = 1:Ncorn
+        wa_inv_va2 = srcweights[a] / (velcorn[a]^2)
+        if wa_inv_va2 != 0.0
+            for s = 1:Ncorn
+                dus_dva[s, a] -= 0.5 * distcorn[s] * wa_inv_va2
+            end
+        end
+    end
+    @inbounds for s = 1:Ncorn
+        dus_dva[s, s] -= 0.5 * distcorn[s] / (velcorn[s]^2)
+    end
+    return dus_dva
+end
+
+##############################################################################
+
+"""
+    calc_gradsrc_box!(gradsrcpos1, srcboxpar, grd, g)
+
+Compute `gradsrcpos1 = (∂u_s / ∂s_r)^T * g` directly in `O(Ncorn * Ndim)` without
+allocating intermediate Jacobian matrices.
+"""
+function calc_gradsrc_box!(gradsrcpos1::AbstractVector{Float64},
+                           srcboxpar::SourceBoxParams,
+                           grd::G,
+                           g::Vector{Float64}) where {G<:AbstractGridEik}
+    velcorn     = srcboxpar.velcorn
+    distcorn    = srcboxpar.distcorn
+    ijksrc      = srcboxpar.ijksrc
+    eff_srcpos  = srcboxpar.xyzsrc
+    srcweights  = srcboxpar.srcweights
+    dsrcweights = srcboxpar.dsrcweights
+
+    Ncorn, Ndim = size(ijksrc)
+    slowsrc = 0.0
+    dslowsrc = MVector{Ndim,Float64}(undef)
+    fill!(dslowsrc, 0.0)
+
+    @inbounds for a = 1:Ncorn
+        inv_va = 1.0 / velcorn[a]
+        slowsrc += srcweights[a] * inv_va
+        for r = 1:Ndim
+            dslowsrc[r] += dsrcweights[a, r] * inv_va
+        end
+    end
+
+    acc = MVector{Ndim,Float64}(undef)
+    fill!(acc, 0.0)
     xyzpt = MVector{Ndim,Float64}(undef)
-    #
-    dus_dsr = zeros(npts,Ndim)
+    dd_dsr = MVector{Ndim,Float64}(undef)
 
-    ###################################################################
-    ## NO REFINEMENT around the source
-    ## Derivative of the misfit w.r.t. the source position (chain rule)
-    ###################################################################
-    velcorn  = srcboxpar_coarse.velcorn
-    distcorn = srcboxpar_coarse.distcorn
-    ijksrc = srcboxpar_coarse.ijksrc
-
-    for p=1:npts 
-        ## coordinates of point
-        if Ndim==2
-            xyzpt .= (grd.x[ijksrc[p,1]],grd.y[ijksrc[p,2]])
-            ## velocity associated with the above point
-            velsrc = velcart_coarse[ijksrc[p,1],ijksrc[p,2]]
-        elseif Ndim==3
-            xyzpt .= (grd.x[ijksrc[p,1]],grd.y[ijksrc[p,2]],grd.z[ijksrc[p,3]])
-            ## velocity associated with the above point
-            velsrc = velcart_coarse[ijksrc[p,1],ijksrc[p,2],ijksrc[p,3]]
+    @inbounds for p = 1:Ncorn
+        ijkpt = Ndim == 2 ? CartesianIndex(ijksrc[p, 1], ijksrc[p, 2]) :
+                            CartesianIndex(ijksrc[p, 1], ijksrc[p, 2], ijksrc[p, 3])
+        gridpointcoords!(xyzpt, grd, ijkpt)
+        dist_p = distcorn[p]
+        partderivdist_srcpos!(dd_dsr, grd, xyzpt, eff_srcpos, dist_p)
+        effslow_p = 0.5 * (slowsrc + 1.0 / velcorn[p])
+        gp = g[p]
+        for r = 1:Ndim
+            acc[r] += gp * (effslow_p * dd_dsr[r] + 0.5 * dist_p * dslowsrc[r])
         end
-        ## get the derivative
-        dus_dsr[p,:] .= partderivttsrcpos(xyzpt,xyzsrc,velsrc,grd.hgrid)
     end
 
-    return dus_dsr
-end
-
-###################################################################
-
-function calc_dus_dsr_finegrid(lambda_fmmord_fine,
-                               grd_fine,
-                               ∂u_h_dtau_s,
-                               H_Areg,
-                               srcrefvars,
-                               srcboxpar_fine,
-                               xyzsrc)
-    
-    #                                                                       #
-    # * * * ALL stuff must be in FMM order (e.g., fmmord.ttime) !!!! * * *  #
-    #                                                                       #
-
-    ###################################################################
-    ## WITH REFINEMENT of around the source
-    ###################################################################
-    Ndim = ndims(srcrefvars.velcart_fine)
-
-    xyzpt = MVector{Ndim,Float64}(undef)
-
-    velcorn  = srcboxpar_fine.velcorn
-    distcorn = srcboxpar_fine.distcorn
-    ijksrc = srcboxpar_fine.ijksrc
-
-    npts_fine = size(∂u_h_dtau_s,2)
-    dtaus_dsr = zeros(npts_fine,Ndim)
-
-    for p=1:npts_fine
-        ## coordinates of point
-        if Ndim==2
-            xyzpt .= (grd_fine.x[ijksrc[p,1]],grd_fine.y[ijksrc[p,2]])
-            ## velocity associated with the above point
-            velsrc = srcrefvars.velcart_fine[ijksrc[p,1],ijksrc[p,2]]
-        elseif Ndim==3
-            xyzpt .= (grd_fine.x[ijksrc[p,1]],grd_fine.y[ijksrc[p,2]],grd_fine.z[ijksrc[p,3]])
-            ## velocity associated with the above point
-            velsrc = srcrefvars.velcart_fine[ijksrc[p,1],ijksrc[p,2],ijksrc[p,3]]
-        end
-        ## get the derivative
-        dtaus_dsr[p,:] .= partderivttsrcpos(xyzpt,xyzsrc,velsrc,grd_fine.hgrid)
+    @inbounds for r = 1:Ndim
+        gradsrcpos1[r] = acc[r]
     end
-
-    trm1 = ∂u_h_dtau_s * dtaus_dsr
-    trm2 = H_Areg * dtaus_dsr
-    
-    dus_dsr = trm1 .+ trm2
-    
-    return dus_dsr
+    return nothing
 end
 
-###########################################################################
+@inline function partderivdist_srcpos!(dd_dsr::AbstractVector{Float64},
+                                       ::Union{Grid2DCart,Grid3DCart},
+                                       xyzpt::AbstractVector,
+                                       xyzsrc::AbstractVector,
+                                       dist::Float64)
+    if dist == 0.0
+        fill!(dd_dsr, 0.0)
+    else
+        inv_d = 1.0 / dist
+        @inbounds for d = 1:length(xyzpt)
+            dd_dsr[d] = -(xyzpt[d] - xyzsrc[d]) * inv_d
+        end
+    end
+    return nothing
+end
+
+@inline function partderivdist_srcpos!(dd_dsr::AbstractVector{Float64},
+                                       ::Grid2DSphere,
+                                       rθpt::AbstractVector,
+                                       rθsrc::AbstractVector,
+                                       dist::Float64)
+    if dist == 0.0
+        fill!(dd_dsr, 0.0)
+    else
+        @inbounds begin
+            rpt, θpt = rθpt[1], rθpt[2]
+            rsrc, θsrc = rθsrc[1], rθsrc[2]
+            Δθ = θpt - θsrc
+            s_half = sind(0.5 * Δθ)
+            dd_dsr[1] = ((rsrc - rpt) + 2.0 * rpt * (s_half * s_half)) / dist
+            dd_dsr[2] = -(rpt * rsrc * sind(Δθ) * (π / 180.0)) / dist
+        end
+    end
+    return nothing
+end
+
+@inline function partderivdist_srcpos!(dd_dsr::AbstractVector{Float64},
+                                       ::Grid3DSphere,
+                                       rθφpt::AbstractVector,
+                                       rθφsrc::AbstractVector,
+                                       dist::Float64)
+    if dist == 0.0
+        fill!(dd_dsr, 0.0)
+    else
+        @inbounds begin
+            rpt, θpt, φpt     = rθφpt[1], rθφpt[2], rθφpt[3]
+            rsrc, θsrc, φsrc  = rθφsrc[1], rθφsrc[2], rθφsrc[3]
+            Δθ = θpt - θsrc
+            Δφ = φpt - φsrc
+            s_dθ = sind(0.5 * Δθ)
+            s_dφ = sind(0.5 * Δφ)
+            sθp, _   = sincosd(θpt)
+            sθs, cθs = sincosd(θsrc)
+            hav = s_dθ * s_dθ + sθp * sθs * (s_dφ * s_dφ)
+            deg_scale = (rpt * rsrc * (π / 180.0)) / dist
+
+            dd_dsr[1] = ((rsrc - rpt) + 2.0 * rpt * hav) / dist
+            dd_dsr[2] = -deg_scale * (sind(Δθ) - 2.0 * sθp * cθs * (s_dφ * s_dφ))
+            dd_dsr[3] = -deg_scale * (sθp * sθs * sind(Δφ))
+        end
+    end
+    return nothing
+end
 
 function partderivttsrcpos(xyzpt::AbstractVector,inpxyzsrc::AbstractVector,vel::AbstractFloat,
                            hgrid::AbstractFloat)
     Ndim = length(xyzpt)
     deriv_xyz = zeros(Ndim)
-
-    ##---------------------------------------------
-    ## deal with the case of the source location being
-    ##   exactly aligned with one or more axes
-    shift = 1e-6*hgrid
-    xyzsrc = zeros(eltype(inpxyzsrc),size(inpxyzsrc)...)
-
-    for d=1:Ndim # loop over axes
-        align = mod(inpxyzsrc[d],hgrid)
-        if align <= eps(eltype(inpxyzsrc))
-            xyzsrc[d] = inpxyzsrc[d] + shift
-            @warn "partderivttsrcpos(): Shifting source position along axis $d by $shift, issues may arise."
-        else
-            xyzsrc[d] = inpxyzsrc[d]
-        end
-    end
-    ##---------------------------------------------
-
-    denom = vel .* sqrt.( sum((xyzpt.-xyzsrc).^2) )
-
-    if denom==0.0
-        @warn "partderivttsrcpos2D(): Source position and grid node position coincide."
-        deriv_xyz .= 0.0
+    dist = sqrt(sum((xyzpt .- inpxyzsrc).^2))
+    if dist == 0.0
         return deriv_xyz
     end
-    
-    for d=1:Ndim
-        deriv_xyz[d] = - (xyzpt[d]-xyzsrc[d]) / denom
+    denom = vel * dist
+    @inbounds for d = 1:Ndim
+        deriv_xyz[d] = -(xyzpt[d] - inpxyzsrc[d]) / denom
     end
-    
-    # deriv_x = -(xpt - xsrc) / denom
-    # deriv_y = -(ypt - ysrc) / denom
-
     return deriv_xyz
 end
 
@@ -1277,27 +806,10 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Calculate the Gaussian misfit functional 
+Calculate the Gaussian misfit functional
 ```math
     S = \\dfrac{1}{2} \\sum_i \\dfrac{\\left( \\mathbf{u}_i^{\\rm{calc}}(\\mathbf{v})-\\mathbf{u}_i^{\\rm{obs}} \\right)^2}{\\sigma_i^2} \\, .
 ```
-
-# Arguments
-- `velmod`: velocity model, either a 2D or 3D array.
-- `grd`: the struct holding the information about the grid, one of `Grid2D`,`Grid3D`,`Grid2Dsphere`,`Grid3Dsphere`
-- `coordsrc`: the coordinates of the source(s) (x,y), a 2-column array
-- `coordrec`: the coordinates of the receiver(s) (x,y) for each single source, a vector of 2-column arrays
-- `ttpicksobs`: a vector of vectors of the traveltimes at the receivers.
-- `stdobs`: a vector of vectors standard deviations representing the error on the measured traveltimes.
-- `extraparams` (optional): a struct containing some "extra" parameters, namely
-    * `parallelkind`: serial, Threads or Distributed run? (:serial, :sharedmem, :distribmem)
-    * `refinearoundsrc`: whether to perform a refinement of the grid around the source location
-    * `grdrefpars`: refined grid around the source parameters (`downscalefactor` and `noderadius`)
-    * `manualGCtrigger`: trigger garbage collector (GC) manually at selected points.
-
-# Returns
-The value of the misfit functional (L2-norm), the same used to compute the gradient with adjoint methods.
-
 """
 function eikttimemisfit(velmod::Array{Float64,N},
                         grd::AbstractGridEik,
@@ -1306,21 +818,26 @@ function eikttimemisfit(velmod::Array{Float64,N},
                         ttpicksobs::AbstractArray,
                         stdobs::AbstractArray;
                         extraparams::Union{ExtraParams,Nothing}=nothing)::Float64 where N
-    
-    if extraparams==nothing
+
+    if extraparams===nothing
         extraparams = ExtraParams()
     end
 
-    # compute the forward response
     ttpicks = eiktraveltime(velmod,grd,coordsrc,coordrec,
                             extraparams=extraparams)
 
     nsrc = size(coordsrc,1)
-    ##nrecs1 = size.(coordrec,1)
-    ##totlen = sum(nrec1)
     misf::Float64 = 0.0
-    for s=1:nsrc
-        misf += sum( (ttpicks[s].-ttpicksobs[s]).^2 ./ stdobs[s].^2)
+    @inbounds for s=1:nsrc
+        ps = ttpicks[s]
+        obs = ttpicksobs[s]
+        stds = stdobs[s]
+        acc = 0.0
+        for r in eachindex(ps)
+            d = (ps[r] - obs[r]) / stds[r]
+            acc += d * d
+        end
+        misf += acc
     end
     misf *= 0.5
 
@@ -1328,4 +845,3 @@ function eikttimemisfit(velmod::Array{Float64,N},
 end
 
 ###########################################################################
-

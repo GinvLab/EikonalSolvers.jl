@@ -128,97 +128,62 @@ function smoothgradaroundsrc!(grad::AbstractArray,xysrc::AbstractVector{<:Real},
         error("smoothgradaroundsrc!(): 'radius'<0 ")
     end
     
-    if typeof(grd)==Grid2DCart
-        # Cartesian
+    if grd isa Grid2DCart
         xsrc,ysrc = xysrc[1],xysrc[2]
         ijsrccorn = findenclosingbox(grd,xysrc)
         nx,ny = grd.grsize
 
         rmax = radiuspx*grd.hgrid
-       
-        if size(ijsrccorn,1)==1
-            imin = ijsrccorn[1]-radiuspx
-            imax = ijsrccorn[1]+radiuspx
-            jmin = ijsrccorn[2]-radiuspx
-            jmax = ijsrccorn[2]+radiuspx
-        else 
-            imin = ijsrccorn[1,1]-radiuspx
-            imax = ijsrccorn[2,1]+radiuspx
-            jmin = ijsrccorn[1,2]-radiuspx
-            jmax = ijsrccorn[3,2]+radiuspx
-        end
+        rmax2 = rmax*rmax
+        inv_rmax = 1.0/rmax
 
-    
-        for j=jmin:jmax
+        imin = max(1,  minimum(view(ijsrccorn,:,1)) - radiuspx)
+        imax = min(nx, maximum(view(ijsrccorn,:,1)) + radiuspx)
+        jmin = max(1,  minimum(view(ijsrccorn,:,2)) - radiuspx)
+        jmax = min(ny, maximum(view(ijsrccorn,:,2)) + radiuspx)
+
+        @inbounds for j=jmin:jmax
+            dy2 = (ysrc - grd.y[j])^2
             for i=imin:imax
-
-                #@show i,j
-                # deal with the borders
-                if i<1 || i>nx || j<1 || j>ny
-                    continue
-
-                else
-                    xcur = grd.x[i]
-                    ycur = grd.y[j]
-                    # inverse of geometrical spreading
-                    r = sqrt((xcur-xsrc)^2+(ysrc-ycur)^2)
-                    if r<=rmax
-                        # normalized inverse of geometrical spreading
-                        att = r/rmax
-                        grad[i,j] *= att
-                    end
+                dx = grd.x[i] - xsrc
+                r2 = dx*dx + dy2
+                if r2 <= rmax2
+                    grad[i,j] *= sqrt(r2) * inv_rmax
                 end
             end
         end
 
-    elseif typeof(grd)==Grid2DSphere
-        # Spherical
-
+    elseif grd isa Grid2DSphere
         rsrc,θsrc = xysrc[1],xysrc[2]
         ijsrccorn = findenclosingbox(grd,xysrc)
-       
+
         nr,nθ = grd.grsize
         xsrc,ysrc = polardeg2cartesian(rsrc,θsrc)
 
-        ## for simplicity rmax is defined in terms of the radius only
         rmax = radiuspx*grd.Δr
-        if size(ijsrccorn,1)==1
-            imin = ijsrccorn[1]-radiuspx
-            imax = ijsrccorn[1]+radiuspx
-            jmin = ijsrccorn[2]-radiuspx
-            jmax = ijsrccorn[2]+radiuspx
-        else
-            imin = ijsrccorn[1,1]-radiuspx
-            imax = ijsrccorn[2,1]+radiuspx
-            jmin = ijsrccorn[1,2]-radiuspx
-            jmax = ijsrccorn[3,2]+radiuspx
-        end
+        rmax2 = rmax*rmax
+        inv_rmax = 1.0/rmax
+        imin = max(1,  minimum(view(ijsrccorn,:,1)) - radiuspx)
+        imax = min(nr, maximum(view(ijsrccorn,:,1)) + radiuspx)
+        jmin = max(1,  minimum(view(ijsrccorn,:,2)) - radiuspx)
+        jmax = min(nθ, maximum(view(ijsrccorn,:,2)) + radiuspx)
 
-        for j=jmin:jmax
+        @inbounds for j=jmin:jmax
+            θj = grd.θ[j]
             for i=imin:imax
-                # deal with the borders
-                if i<1 || i>nr || j<1 || j>nθ
-                    continue
-
-                else
-                    xcur,ycur = polardeg2cartesian(grd.r[i],grd.θ[j])                    
-                    # inverse of geometrical spreading
-                    ra = sqrt((xcur-xsrc)^2+(ysrc-ycur)^2)
-                    if ra<=rmax
-                        # normalized inverse of geometrical spreading
-                        att = ra/rmax
-                        grad[i,j] *= att
-                    end
+                xcur,ycur = polardeg2cartesian(grd.r[i],θj)
+                r2 = (xcur-xsrc)^2 + (ysrc-ycur)^2
+                if r2 <= rmax2
+                    grad[i,j] *= sqrt(r2) * inv_rmax
                 end
             end
         end
 
     else
         error("smoothgradaroundsrc!(): Wrong grid type.")
+    end
 
-    end # if
-    
-    return 
+    return
 end
 
 ################################################################3
@@ -227,103 +192,67 @@ function smoothgradaroundsrc!(grad::AbstractArray,xyzsrc::AbstractVector{<:Real}
                               grd::Union{Grid3DCart,Grid3DSphere} ;
                               radiuspx::Integer)
 
-    ## no smoothing
     if radiuspx==0
         return
     elseif radiuspx<0
         error("smoothgradaroundsrc!(): 'radius'<0 ")
     end
 
-    if typeof(grd)==Grid3DCart
-        # Cartesian
-
+    if grd isa Grid3DCart
         xsrc,ysrc,zsrc = xyzsrc[1],xyzsrc[2],xyzsrc[3]
         ijksrccorn = findenclosingbox(grd,xyzsrc)
         nx,ny,nz = grd.grsize
 
         rmax = radiuspx*grd.hgrid
-        if size(ijksrccorn,1)==1
-            imin = ijksrccorn[1]-radiuspx
-            imax = ijksrccorn[1]+radiuspx
-            jmin = ijksrccorn[2]-radiuspx
-            jmax = ijksrccorn[2]+radiuspx
-            kmin = ijksrccorn[3]-radiuspx
-            kmax = ijksrccorn[3]+radiuspx
-        else
-            imin = ijksrccorn[1,1]-radiuspx
-            imax = ijksrccorn[2,1]+radiuspx
-            jmin = ijksrccorn[1,2]-radiuspx
-            jmax = ijksrccorn[3,2]+radiuspx
-            kmin = ijksrccorn[1,1]-radiuspx
-            kmax = ijksrccorn[4,1]+radiuspx
-        end
+        rmax2 = rmax*rmax
+        inv_rmax = 1.0/rmax
+        imin = max(1,  minimum(view(ijksrccorn,:,1)) - radiuspx)
+        imax = min(nx, maximum(view(ijksrccorn,:,1)) + radiuspx)
+        jmin = max(1,  minimum(view(ijksrccorn,:,2)) - radiuspx)
+        jmax = min(ny, maximum(view(ijksrccorn,:,2)) + radiuspx)
+        kmin = max(1,  minimum(view(ijksrccorn,:,3)) - radiuspx)
+        kmax = min(nz, maximum(view(ijksrccorn,:,3)) + radiuspx)
 
-        for k=kmin:kmax
+        @inbounds for k=kmin:kmax
+            dz2 = (zsrc - grd.z[k])^2
             for j=jmin:jmax
+                dyz2 = (ysrc - grd.y[j])^2 + dz2
                 for i=imin:imax
-                    # deal with the borders
-                    if i<1 || i>nx || j<1 || j>ny || k<1 || k>nz
-                        continue
-
-                    else
-                        xcur = grd.x[i]
-                        ycur = grd.y[j]
-                        zcur = grd.z[k]
-                        # inverse of geometrical spreading
-                        r = sqrt((xcur-xsrc)^2+(ysrc-ycur)^2+(zsrc-zcur)^2)
-                        if r<=rmax
-                            # normalized inverse of geometrical spreading
-                            att = r/rmax
-                            grad[i,j,k] *= att
-                        end
+                    dx = grd.x[i] - xsrc
+                    r2 = dx*dx + dyz2
+                    if r2 <= rmax2
+                        grad[i,j,k] *= sqrt(r2) * inv_rmax
                     end
                 end
             end
         end
 
-        
-    elseif typeof(grd)==Grid3DSphere
-        # Spherical
+    elseif grd isa Grid3DSphere
         rsrc,θsrc,φsrc = xyzsrc[1],xyzsrc[2],xyzsrc[3]
-        ijksrccorn = findenclosingbox(grd,xysrc)
-     
-        nr,nθ,nφ = grd.nr,grd.nθ,grd.nφ
+        ijksrccorn = findenclosingbox(grd,xyzsrc)
+
+        nr,nθ,nφ = grd.grsize
         xsrc,ysrc,zsrc = sphericaldeg2cartesian(rsrc,θsrc,φsrc)
 
-        ## for simplicity rmax is defined in terms of the radius only
         rmax = radiuspx*grd.Δr
-        if size(ijksrccorn,1)==1
-            imin = ijksrccorn[1]-radiuspx
-            imax = ijksrccorn[1]+radiuspx
-            jmin = ijksrccorn[2]-radiuspx
-            jmax = ijksrccorn[2]+radiuspx
-            kmin = ijksrccorn[3]-radiuspx
-            kmax = ijksrccorn[3]+radiuspx
-        else
-            imin = ijksrccorn[1,1]-radiuspx
-            imax = ijksrccorn[2,1]+radiuspx
-            jmin = ijksrccorn[1,2]-radiuspx
-            jmax = ijksrccorn[3,2]+radiuspx
-            kmin = ijksrccorn[1,1]-radiuspx
-            kmax = ijksrccorn[4,1]+radiuspx
-        end
+        rmax2 = rmax*rmax
+        inv_rmax = 1.0/rmax
+        imin = max(1,  minimum(view(ijksrccorn,:,1)) - radiuspx)
+        imax = min(nr, maximum(view(ijksrccorn,:,1)) + radiuspx)
+        jmin = max(1,  minimum(view(ijksrccorn,:,2)) - radiuspx)
+        jmax = min(nθ, maximum(view(ijksrccorn,:,2)) + radiuspx)
+        kmin = max(1,  minimum(view(ijksrccorn,:,3)) - radiuspx)
+        kmax = min(nφ, maximum(view(ijksrccorn,:,3)) + radiuspx)
 
-        for k=kmin:kmax
+        @inbounds for k=kmin:kmax
+            φk = grd.φ[k]
             for j=jmin:jmax
+                θj = grd.θ[j]
                 for i=imin:imax
-                    # deal with the borders
-                    if i<1 || i>nr || j<1 || j>nθ || k<1 || k>nφ
-                        continue
-
-                    else
-                        xcur,ycur,zcur = sphericaldeg2cartesian(grd.r[i],grd.θ[j],grd.φ[k])
-                        # inverse of geometrical spreading
-                        ra = sqrt((xcur-xsrc)^2+(ysrc-ycur)^2+(zsrc-zcur)^2)
-                        if ra<=rmax
-                            # normalized inverse of geometrical spreading
-                            att = ra/rmax
-                            grad[i,j,k] *= att
-                        end
+                    xcur,ycur,zcur = sphericaldeg2cartesian(grd.r[i],θj,φk)
+                    r2 = (xcur-xsrc)^2 + (ysrc-ycur)^2 + (zsrc-zcur)^2
+                    if r2 <= rmax2
+                        grad[i,j,k] *= sqrt(r2) * inv_rmax
                     end
                 end
             end
@@ -331,10 +260,9 @@ function smoothgradaroundsrc!(grad::AbstractArray,xyzsrc::AbstractVector{<:Real}
 
     else
         error("smoothgradaroundsrc!(): Wrong grid type.")
+    end
 
-    end # if
-
-    return 
+    return
 end
 
 
@@ -342,10 +270,17 @@ end
 ########################################################################
 
 @inline function sphericaldeg2cartesian(r::Real,θ::Real,φ::Real)
-    x = r * sind(θ) * cosd(φ) 
+    x = r * sind(θ) * cosd(φ)
     y = r * sind(θ) * sind(φ)
     z = r * cosd(θ)
     return x,y,z
+end
+
+@inline function cartesian2sphericaldeg(x::Real,y::Real,z::Real)
+    r = sqrt(x^2 + y^2 + z^2)
+    θ = r == 0 ? 0.0 : acosd(clamp(z / r, -1.0, 1.0))
+    φ = atand(y, x)
+    return r,θ,φ
 end
 
 @inline function polardeg2cartesian(r::Real,θ::Real)

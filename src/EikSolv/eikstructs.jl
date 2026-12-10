@@ -141,18 +141,13 @@ struct Grid2DSphere <: AbstractGridEik2D
 
     function Grid2DSphere(; Δr::Float64,Δθ::Float64,cooinit::NTuple{2,Float64},
                           grsize::NTuple{2,Int64} )
-        @assert cooinit[1]>=0.0
+        @assert cooinit[1]>0.0
         @assert Δr>0.0
         @assert Δθ>0.0
         @assert all(grsize.>0)
-        r = range(start=cooinit[1],step=Δr,length=grsize[1]) 
-        θ = range(start=cooinit[2],step=Δθ,length=grsize[2]) 
-        ## limit to 180 degrees for now...
-        @assert all(0.0.<=θ.<=180.0)
-        # ## now convert everything to radians
-        # println("Grid2DSphere(): converting θ to radians")
-        # θ .= deg2rad(θ)
-        # Δθ = deg2rad(Δθ)
+        r = range(start=cooinit[1],step=Δr,length=grsize[1])
+        θ = range(start=cooinit[2],step=Δθ,length=grsize[2])
+        @assert (0.0 <= θ[1]) && (θ[end] <= 360.0)
         new(Δr,Δθ,cooinit,(r[end],θ[end]),grsize,r,θ)
     end
 end
@@ -202,18 +197,16 @@ struct Grid3DSphere <: AbstractGridEik3D
     function Grid3DSphere(; Δr::Float64,Δθ::Float64,Δφ::Float64,cooinit::NTuple{3,Float64},
                           grsize::NTuple{3,Int64})
         @assert cooinit[1]>0.0
+        @assert Δr>0.0
+        @assert Δθ>0.0
+        @assert Δφ>0.0
         @assert all(grsize.>0)
-        r = range(start=cooinit[1],step=Δr,length=grsize[1]) #[rinit+Δr*(i-1) for i =1:nr]
-        θ = range(start=cooinit[2],step=Δθ,length=grsize[2]) #[θinit+Δθ*(i-1) for i =1:nθ]
-        φ = range(start=cooinit[3],step=Δφ,length=grsize[3]) #[φinit+Δφ*(i-1) for i =1:nφ]
-        ## exclude the poles... sin(θ) -> sin(0) or sin(180) = 0  -> leads to division by zero
-        @assert all(5.0.<=θ.<=175.0)
-        ## limit to 180 degrees for now...
-        @assert all(0.0.<=φ.<=180.0)
-        # ## now convert everything to radians
-        # println("Grid2DSphere(): converting θ to radians")
-        # θ .= deg2rad(θ)
-        # Δθ = deg2rad(Δθ)
+        r = range(start=cooinit[1],step=Δr,length=grsize[1])
+        θ = range(start=cooinit[2],step=Δθ,length=grsize[2])
+        φ = range(start=cooinit[3],step=Δφ,length=grsize[3])
+        ## exclude the poles (θ = 0° or 180°) where sin(θ) == 0 leads to division by zero
+        @assert (0.0 < θ[1]) && (θ[end] < 180.0)
+        @assert (-180.0 <= φ[1]) && (φ[end] <= 360.0)
         new(Δr,Δθ,Δφ,cooinit,(r[end],θ[end],φ[end]),grsize,r,θ,φ)
     end
 end
@@ -379,29 +372,45 @@ end
 ####################################
 
 struct AdjointVars2D <: AbstractAdjointVars
-    idxconv::MapOrderGridFMM#2D
-    fmmord::VarsFMMOrder
-    codeDeriv::Array{Int64,2}
+    lfmm2grid::Vector{Int64}
+    grsize::NTuple{2,Int64}
+    lastcomputedtt::Base.RefValue{Int64}
+    naccinit::Base.RefValue{Int64}
+    onhpoints::Vector{Bool}
+    codeDeriv::Matrix{Int8}
+    adj_grid::Vector{Float64}
 
-    function AdjointVars2D(n1,n2)
-        idxconv = MapOrderGridFMM((n1,n2))
-        fmmord = VarsFMMOrder((n1,n2))
-        codeDeriv = zeros(Int64,n1*n2,2)
-        new(idxconv,fmmord,codeDeriv)
+    function AdjointVars2D(n1::Integer, n2::Integer)
+        npts = Int64(n1) * Int64(n2)
+        return new(zeros(Int64, npts),
+                   (Int64(n1), Int64(n2)),
+                   Ref(0),
+                   Ref(0),
+                   zeros(Bool, npts),
+                   zeros(Int8, npts, 2),
+                   zeros(Float64, npts))
     end
 end
 
 
 struct AdjointVars3D <: AbstractAdjointVars
-    idxconv::MapOrderGridFMM#3D
-    fmmord::VarsFMMOrder
-    codeDeriv::Array{Int64,2}
+    lfmm2grid::Vector{Int64}
+    grsize::NTuple{3,Int64}
+    lastcomputedtt::Base.RefValue{Int64}
+    naccinit::Base.RefValue{Int64}
+    onhpoints::Vector{Bool}
+    codeDeriv::Matrix{Int8}
+    adj_grid::Vector{Float64}
 
-    function AdjointVars3D(n1,n2,n3)
-        idxconv = MapOrderGridFMM((n1,n2,n3))
-        fmmord = VarsFMMOrder((n1,n2,n3))
-        codeDeriv = zeros(Int64,n1*n2*n3,3)
-        new(idxconv,fmmord,codeDeriv)
+    function AdjointVars3D(n1::Integer, n2::Integer, n3::Integer)
+        npts = Int64(n1) * Int64(n2) * Int64(n3)
+        return new(zeros(Int64, npts),
+                   (Int64(n1), Int64(n2), Int64(n3)),
+                   Ref(0),
+                   Ref(0),
+                   zeros(Bool, npts),
+                   zeros(Int8, npts, 3),
+                   zeros(Float64, npts))
     end
 end
 
@@ -410,13 +419,17 @@ end
 
 mutable struct SourceBoxParams
     "(i,j[,k]) positions of the corners surrounding the source location"
-    ijksrc::MArray
+    ijksrc::Matrix{Int64}
     "(x,y[,z]) position of the source"
-    xyzsrc::MVector
-    "coefficient matrix for the interpolation of the velocity"
-    velcorn::MVector
+    xyzsrc::Vector{Float64}
+    "velocity values at the corners surrounding the source location"
+    velcorn::Vector{Float64}
     "distance from the corners to the source location"
-    distcorn::MVector
+    distcorn::Vector{Float64}
+    "smooth interpolation weights of the source slowness w.r.t. the corners"
+    srcweights::Vector{Float64}
+    "spatial derivatives of srcweights w.r.t. the source coordinates"
+    dsrcweights::Matrix{Float64}
 end
 
 ####################################
@@ -447,10 +460,12 @@ struct FMMVars2D <: AbstractFMMVars
         else
             ## there is NO refinement
             Ncoe = 4
-            srcboxpar = SourceBoxParams(MMatrix{Ncoe,2}(zeros(Int64,Ncoe,2)),
-                                        MVector{2}(zeros(2)),
-                                        MVector{Ncoe}(zeros(Ncoe)),
-                                        MVector{Ncoe}(zeros(Ncoe)) )
+            srcboxpar = SourceBoxParams(zeros(Int64,Ncoe,2),
+                                        zeros(Float64,2),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe,2))
 
         end
         new(ttime,status,bheap,refinearoundsrc,srcboxpar)
@@ -478,10 +493,12 @@ struct FMMVars3D <: AbstractFMMVars
             srcboxpar = SourcePtsFromFineGrid(Array{Int64,2}(undef,0,3))
         else
             Ncoe = 8
-            srcboxpar = SourceBoxParams(MMatrix{Ncoe,3}(zeros(Int64,Ncoe,3)),
-                                        MVector{3}(zeros(3)),
-                                        MVector{Ncoe}(zeros(Ncoe)),
-                                        MVector{Ncoe}(zeros(Ncoe)) )                                          
+            srcboxpar = SourceBoxParams(zeros(Int64,Ncoe,3),
+                                        zeros(Float64,3),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe),
+                                        zeros(Float64,Ncoe,3))
         end
         new(ttime,status,bheap,refinearoundsrc,srcboxpar)
     end
@@ -492,9 +509,9 @@ end
 struct SrcRefinVars{M,N} <: AbstractSrcRefinVars
     downscalefactor::Int64
     ijkorigincoarse::NTuple{M,Int64}
+    grsize_window_coarse::NTuple{N,Int64}
     outijk_min::NTuple{N,Bool}
     outijk_max::NTuple{N,Bool}
-    nearneigh_oper::SparseMatrixCSC{Float64,Int64}
     nearneigh_idxcoarse::Vector{Int64}
     velcart_fine::Array{Float64,N}
 end
