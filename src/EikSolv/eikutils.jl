@@ -114,19 +114,31 @@ end
 ##  Stencil selection around the source
 ##
 ##  Along a grid line the traveltime behaves like a hyperbola with its minimum
-##  at the source coordinate. A one-sided 2nd-order stencil whose two upwind
-##  points lie on opposite sides of the source ("straddling" stencil):
-##   - close to the source (where the hyperbola is strongly curved) grossly
-##     underestimates the traveltime, so there 1st order must be used;
-##   - far from the source (where the hyperbola is well approximated by a
-##     parabola with its vertex between the two points) is accurate and must
-##     be used *regardless* of which of the two points has the smaller
-##     traveltime. The classical upwind test `t2 <= t1` would flip exactly
-##     when the source crosses the halfway point between the nodes, making
-##     traveltimes discontinuous w.r.t. the source position.
-##  Both decisions are purely geometric and constant for all source positions
-##  within a grid cell, so no special treatment (e.g., shifting) is needed for
-##  sources exactly halfway between grid nodes.
+##  at the source coordinate. Two issues arise with the one-sided 2nd-order
+##  stencil (Rickett & Fomel) using the upwind points t1 (one step) and t2
+##  (two steps):
+##   - Close to the source, a stencil whose two points lie on opposite sides of
+##     the source ("straddling" stencil) grossly underestimates the traveltime
+##     (the hyperbola is strongly curved there), so it is never used near the
+##     source. This is a purely geometric decision, constant for all source
+##     positions within a grid cell.
+##   - The classical upwind test `t2 <= t1`, used to switch between 1st and
+##     2nd order, is discontinuous. Near the plane through the source normal to
+##     the stencil axis t1 ≈ t2, and the test flips exactly when the source
+##     crosses the halfway point between two nodes, making traveltimes
+##     discontinuous w.r.t. the source position. Instead, the 2nd-order
+##     correction term is weighted by a factor w ∈ [0,1] which varies smoothly
+##     (C¹) with t1-t2: w=0 for t2 >= t1 (1st order, never extrapolating from a
+##     downwind point) and w=1 for t1-t2 >= ε h s (classical 2nd order), with
+##     h the grid spacing along the axis and s the slowness at the node. Since
+##     t1-t2 ≈ h s cos(θ), with θ the angle between the ray and the axis, the
+##     blending only acts where the ray is almost perpendicular to the axis.
+##     For straddling stencils (far from the source) the blending window is
+##     shifted, depending continuously on the source position, so that when the
+##     source is halfway between two nodes a straddling stencil is fully 2nd
+##     order at a tie t1 = t2 (see `straddleshift`).
+##  No special treatment (e.g., shifting) is therefore needed for sources
+##  exactly halfway between grid nodes.
 ##
 #############################################################
 
@@ -166,8 +178,10 @@ $(TYPEDSIGNATURES)
   located at fractional grid index `ξsrc` (strictly inside the cell), return the index
   of the node whose straddling stencil has `a` as its farthest point, i.e., the node
   two steps away on the other side of the source. Otherwise return 0.
- Used to recompute that node once both points of its straddling stencil are accepted,
-  so that the result does not depend on the (tie-sensitive) order of acceptance.
+ Used to recompute that node once both points of its straddling stencil are accepted:
+  thanks to the shift `σ` (see `straddleshift`) the second point may be accepted after
+  the first one and still contribute, so the result would otherwise depend on the
+  (tie-sensitive) order of acceptance.
 """
 @inline function acrosssrcnode(ξsrc::Float64, a::Int64)
     c0 = floor(Int64, ξsrc)
@@ -180,6 +194,122 @@ $(TYPEDSIGNATURES)
     end
     return 0
 end
+
+"""
+$(TYPEDSIGNATURES)
+
+ Solve the discretized eikonal equation at a node, `Σ_d ca[d]*(t - aa[d])^2 = slow^2`,
+  for the largest root `t`, over the axes with `ca[d] > 0`, enforcing upwind
+  consistency: an axis is used only if `t >= aa[d]`, i.e., if its one-sided derivative
+  `sqrt(ca[d])*(t - aa[d])` has the upwind sign. Otherwise the axis with the largest
+  `aa[d]` is dropped and the equation solved again (also when there is no real root).
+  This makes the update a continuous function of the neighbouring traveltimes, in
+  particular when a neighbour with almost the same traveltime as the node is accepted
+  just before or just after it.
+ Returns `t` and, for each axis, whether it is used.
+"""
+@inline function solve_upwind_quadratic(ca::NTuple{N,Float64}, aa::NTuple{N,Float64},
+                                        slow::Float64) where {N}
+    inc = MVector{N,Bool}(ntuple(d -> ca[d] > 0.0, N))
+    while true
+        alpha = 0.0
+        beta  = 0.0
+        gamma = -slow^2
+        amax = -Inf
+        dmax = 0
+        @inbounds for d = 1:N
+            if inc[d]
+                alpha += ca[d]
+                beta  += -2.0 * ca[d] * aa[d]
+                gamma += ca[d] * aa[d]^2
+                if aa[d] > amax
+                    amax = aa[d]
+                    dmax = d
+                end
+            end
+        end
+        sqarg = beta^2 - 4.0 * alpha * gamma
+        if sqarg >= 0.0
+            t = (-beta + sqrt(sqarg)) / (2.0 * alpha)
+            if t >= amax
+                return t, Tuple(inc)
+            end
+        end
+        @inbounds inc[dmax] = false
+    end
+end
+
+"""
+ Width, relative to `h*s` (grid spacing times slowness), of the interval of `t1-t2`
+  over which the 2nd-order correction term is progressively switched on.
+"""
+const BLEND_EPS = 0.2
+
+"""
+$(TYPEDSIGNATURES)
+
+ Weight `w ∈ [0,1]` of the 2nd-order correction term of a one-sided stencil with
+  upwind traveltimes `t1` (one step) and `t2` (two steps), grid spacing `deltah` and
+  slowness `slow` at the node. The blended derivative is `(t-t1)/h + w*(t-2t1+t2)/(2h)`.
+ The weight is a C¹ smoothstep of `x = (t1-t2)/(BLEND_EPS*deltah*slow) + σ`: 0 for
+  `x <= 0`, 1 for `x >= 1`. The shift `σ ∈ [0,1]` is non-zero only for stencils
+  straddling the source (see `straddleshift`).
+ Returns `w`, `dw/d(t1-t2)` and `dw/dσ`.
+ Note that `dw/d(slow) = -(t1-t2)/slow * dw/d(t1-t2)`.
+"""
+@inline function blend2ndord(t1::Float64, t2::Float64, deltah::Float64, slow::Float64,
+                             σ::Float64=0.0)
+    δ = BLEND_EPS * deltah * slow
+    x = (t1 - t2) / δ + σ
+    if x <= 0.0
+        return 0.0, 0.0, 0.0
+    elseif x >= 1.0
+        return 1.0, 0.0, 0.0
+    end
+    w   = x * x * (3.0 - 2.0 * x)
+    dwx = 6.0 * x * (1.0 - x)
+    return w, dwx / δ, dwx
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+ Shift `σ` of the blending variable (see `blend2ndord`) for a stencil whose two upwind
+  points have grid indices `i1` and `i2` along the axis where the source is located at
+  fractional grid index `ξsrc`, together with `dσ/dξsrc`.
+ `σ = 0` unless the stencil straddles the source. For a straddling stencil `σ` is a C¹
+  smoothstep of the distance `dmin` of the source from the nearest of the two grid
+  lines: 0 when `dmin` is at most `SRCBUFFER_RELTOL` (where the source is treated as
+  lying on the grid line, see `setsrcidxpos!`) and 1 when the source is halfway
+  (`dmin = 1/2`). Hence, for a source halfway between two nodes, a straddling stencil
+  whose two points have equal traveltimes (as given by symmetry in a homogeneous
+  medium) is fully 2nd order; this is accurate far from the source, where the
+  traveltime along the stencil is close to a parabola with its vertex at the source
+  coordinate. `σ` vanishes continuously as the source approaches a grid line, where
+  the stencil stops straddling the source, so traveltimes stay continuous.
+"""
+@inline function straddleshift(ξsrc::Float64, i1::Int64, i2::Int64)
+    if !stencilstraddlessrc(ξsrc, i1, i2)
+        return 0.0, 0.0
+    end
+    f = ξsrc - Float64(min(i1, i2))       # in (0,1)
+    if f <= 0.5
+        dmin, ddmin = f, 1.0
+    else
+        dmin, ddmin = 1.0 - f, -1.0
+    end
+    wid = 0.5 - SRCBUFFER_RELTOL
+    u = (dmin - SRCBUFFER_RELTOL) / wid
+    if u <= 0.0
+        return 0.0, 0.0
+    elseif u >= 1.0
+        return 1.0, 0.0
+    end
+    σ = u * u * (3.0 - 2.0 * u)
+    dσ = 6.0 * u * (1.0 - u) * ddmin / wid
+    return σ, dσ
+end
+
 
 ############################################################
 

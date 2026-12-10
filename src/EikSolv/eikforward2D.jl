@@ -88,6 +88,10 @@ end
     HUGE = typemax(Float64)
     cd1 = Int8(0)
     cd2 = Int8(0)
+    ca1 = 0.0
+    aa1 = 0.0
+    ca2 = 0.0
+    aa2 = 0.0
 
     ## 2 axes, x and y
     for axis=1:2
@@ -95,6 +99,7 @@ end
         use2ndord = false
         chosenval1 = HUGE
         chosenval2 = HUGE
+        wblend = 0.0
         cd_ax = Int8(0)
 
         for l=1:2
@@ -121,24 +126,27 @@ end
                     ##  side would be combined with this side's `chosenval1`
                     use2ndord = false
                     chosenval2 = HUGE
+                    wblend = 0.0
 
                     i2 = i + 2*ish
                     j2 = j + 2*jsh
-                    ## Stencil straddling the source (see eikutils.jl): never used
-                    ##  near the source, always used (if available) far from it.
-                    ##  Geometric tests, insensitive to traveltime ties.
+                    ## 2nd-order term, weighted by a factor w ∈ [0,1] varying smoothly with
+                    ##  t1-t2, shifted for stencils straddling the source (see `blend2ndord`
+                    ##  and `straddleshift` in eikutils.jl). A straddling stencil is never
+                    ##  used near the source (geometric test).
                     straddles = axis==1 ? stencilstraddlessrc(ξsrc1, i1, i2) :
                                           stencilstraddlessrc(ξsrc2, j1, j2)
                     nearsrc   = axis==1 ? isnearsrc(ξsrc2, j) : isnearsrc(ξsrc1, i)
                     if !isonb2nd && (@inbounds status[i2,j2]) == 0x02 && !(straddles && nearsrc)
                         @inbounds testval2 = ttime[i2,j2]
-                        if testval2 <= chosenval1 || straddles
+                        σb = straddles ? (axis==1 ? straddleshift(ξsrc1, i1, i2)[1] :
+                                              straddleshift(ξsrc2, j1, j2)[1]) : 0.0
+                        wb, _, _ = blend2ndord(chosenval1, testval2, Δh[axis], slowcurpt, σb)
+                        if wb > 0.0
                             chosenval2 = testval2
+                            wblend = wb
                             use2ndord = true
                             cd_ax = Int8(axis==1 ? -2*ish : -2*jsh)
-                        else
-                            chosenval2 = HUGE
-                            use2ndord = false
                         end
                     end
                 end
@@ -152,21 +160,40 @@ end
         end
 
         @inbounds deltah = Δh[axis]
+        caax, aaax = 0.0, 0.0
         if use2ndord && use1stord
-            tmpa2 = (1.0/3.0) * (4.0*chosenval1 - chosenval2)
-            curalpha = 9.0/(4.0 * deltah^2)
+            ## blended derivative: (t-t1)/h + w*(t-2t1+t2)/(2h) = cb*(t - tmpa2)
+            ##  (w=1: classical 2nd order, w=0: 1st order)
+            cb = 1.0 + 0.5*wblend
+            tmpa2 = ((1.0 + wblend)*chosenval1 - 0.5*wblend*chosenval2) / cb
+            curalpha = cb^2 / deltah^2
+            caax, aaax = curalpha, tmpa2
             alpha += curalpha
             beta  += (-2.0*curalpha * tmpa2)
             gamma += curalpha * tmpa2^2
         elseif use1stord
             curalpha = 1.0/deltah^2
+            caax, aaax = curalpha, chosenval1
             alpha += curalpha
             beta  += (-2.0*curalpha * chosenval1)
             gamma += curalpha * chosenval1^2
         end
+        if axis==1
+            ca1, aa1 = caax, aaax
+        else
+            ca2, aa2 = caax, aaax
+        end
     end
 
     sqarg = beta^2 - 4.0*alpha*gamma
+
+    if sqarg >= 0.0
+        ## largest root, dropping axes violating upwind consistency (see eikutils.jl)
+        soughtt, (inc1, inc2,) = solve_upwind_quadratic((ca1, ca2,), (aa1, aa2,), slowcurpt)
+        cd1 = inc1 ? cd1 : Int8(0)
+        cd2 = inc2 ? cd2 : Int8(0)
+        return soughtt, cd1, cd2
+    end
 
     if sqarg < 0.0
         cd1 = Int8(0)

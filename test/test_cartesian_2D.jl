@@ -320,25 +320,24 @@ function test_gradsrc_2D()
                                   extraparams=extraparams)
 
 
-        dh = 0.0001
+        ## 4th-order central FD: the misfit can be strongly curved w.r.t. the source
+        ##  position, 2nd-order FD would need a step so small that round-off dominates
+        dh = 0.001
 
         gradsrcloc_FD = similar(gradsrcloc)
         Ndim = 2
         ∂ψ∂xysrc = zeros(size(coordsrc2,1),Ndim)
         for s=1:size(coordsrc2,1)
             for axis=1:2
-                coordsrc_plusdx  = copy(coordsrc2[s:s,:])
-                coordsrc_minusdx = copy(coordsrc2[s:s,:])
-
-                coordsrc_plusdx[axis] += dh
-                misf_pdx = eikttimemisfit(vel0,grd,coordsrc_plusdx,
+                function misfshift(δ)
+                    coordsrc_dx = copy(coordsrc2[s:s,:])
+                    coordsrc_dx[axis] += δ
+                    return eikttimemisfit(vel0,grd,coordsrc_dx,
                                           coordrec,dobs,stdobs;
                                           extraparams=extraparams)
-                coordsrc_minusdx[axis] -= dh
-                misf_mdx = eikttimemisfit(vel0,grd,coordsrc_minusdx,
-                                          coordrec,dobs,stdobs;
-                                          extraparams=extraparams)
-                gradsrcloc_FD[s,axis] = (misf_pdx-misf_mdx)/(2*dh)
+                end
+                gradsrcloc_FD[s,axis] = (8.0*(misfshift(dh)-misfshift(-dh)) -
+                                         (misfshift(2dh)-misfshift(-2dh)))/(12*dh)
             end
         end
                

@@ -105,15 +105,15 @@ function test_grad_2Dsphere()
                 @test abs(gradvel[ir_s, iθ_s]) > 1e-6
             end
 
-            # Velocity gradient vs. central FD across entire 2D spherical grid
-            dh_v = 1e-4
+            # Velocity gradient vs. 4th-order central FD across entire 2D spherical grid
+            #  (the misfit can be strongly curved, 2nd-order FD would need a step so
+            #   small that round-off dominates)
+            dh_v = 1e-3
             gradvel_FD = similar(gradvel)
             for j = 1:nθ, i = 1:nr
-                velp = copy(vel0); velp[i, j] += dh_v
-                velm = copy(vel0); velm[i, j] -= dh_v
-                mp = eikttimemisfit(velp, grd, coordsrc, coordrec, dobs, stdobs; extraparams=ep)
-                mm = eikttimemisfit(velm, grd, coordsrc, coordrec, dobs, stdobs; extraparams=ep)
-                gradvel_FD[i, j] = (mp - mm) / (2 * dh_v)
+                mis(δ) = (velp = copy(vel0); velp[i, j] += δ;
+                          eikttimemisfit(velp, grd, coordsrc, coordrec, dobs, stdobs; extraparams=ep))
+                gradvel_FD[i, j] = (8.0 * (mis(dh_v) - mis(-dh_v)) - (mis(2dh_v) - mis(-2dh_v))) / (12 * dh_v)
             end
             @test maximum(abs.(gradvel .- gradvel_FD)) <= 1e-5
 
