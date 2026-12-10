@@ -99,8 +99,8 @@ function (eikprob::EikonalProbVel)(inpvecvel::Vector{Float64},kind::Symbol)
                              eikprob.whichgrad,
                              extraparams=eikprob.extraparams)
         if eikprob.logVel==true
-            # derivative of ln(vel)
-            grad .= (1.0./velnd) .* grad
+            # chain rule: v = exp(u) => dΦ/du = (dΦ/dv) * (dv/du) = grad * v
+            grad .= velnd .* grad
         end
 
         # flatten traveltime array
@@ -261,8 +261,8 @@ function (eikprob::EikonalProbVelAndSrcLoc)(inppars::Vector{Float64},kind::Symbo
                                            extraparams=eikprob.extraparams)
 
         if eikprob.logVel==true
-            # derivative of ln(vel)
-            gradvel .= (1.0./velnd) .* gradvel
+            # chain rule: v = exp(u) => dΦ/du = (dΦ/dv) * (dv/du) = gradvel * v
+            gradvel .= velnd .* gradvel
         end
 
         ######################

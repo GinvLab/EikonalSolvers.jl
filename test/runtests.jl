@@ -11,6 +11,8 @@ using LinearAlgebra
 include("test_cartesian_2D.jl")
 include("test_cartesian_3D.jl")
 include("test_spherical.jl")
+include("test_physics_and_edgecases.jl")
+include("test_api_and_extensions.jl")
 
 
 
@@ -66,5 +68,48 @@ end
 end
 @testset "Gradients (vel & src loc, on/off grid) vs. FD [3D Spherical]" begin
     test_grad_3Dsphere()
+end
+
+# Physics, convergence, reciprocity & edge cases
+@testset "Grid-refinement convergence [2D/3D Cart & Spherical]" begin
+    test_grid_convergence()
+end
+@testset "Source-receiver reciprocity [2D/3D Cart & Spherical]" begin
+    test_reciprocity()
+end
+@testset "Sharp velocity contrast, head waves & discontinuous gradients" begin
+    test_sharp_contrast_and_headwaves()
+end
+@testset "Non-constant analytical radial velocity v(r)=a*r [2D/3D Spherical]" begin
+    test_spherical_nonconstant_analytical()
+end
+@testset "Cartesian vs. Spherical physical consistency [2D & 3D]" begin
+    test_cartesian_vs_spherical_consistency()
+end
+@testset "Boundary, corner, halfway-node & spherical edge cases" begin
+    test_boundary_and_edge_cases()
+end
+
+# API, parallelism, ray tracing, HMC, VTK, validation & BinHeaps
+@testset "Parallel consistency (:serial/:sharedmem/:distribmem) & multi-source" begin
+    test_parallel_and_multisource()
+end
+@testset "Cartesian straight & linear-gradient curved ray tracing" begin
+    test_cartesian_and_curved_rays()
+end
+@testset "Gradient smoothing (radiussmoothgradsrc & smoothgradkern)" begin
+    test_gradient_smoothing()
+end
+@testset "HMC wrappers (EikonalProbVel, SrcLoc, VelAndSrcLoc & logVel)" begin
+    test_hmc_wrappers()
+end
+@testset "VTK extension (savemodelvtk points & cells)" begin
+    test_vtk_extension()
+end
+@testset "Input validation & error handling" begin
+    test_input_validation()
+end
+@testset "Binary heaps (BinHeapMin & BinHeapMax invariants)" begin
+    test_binheaps()
 end
 

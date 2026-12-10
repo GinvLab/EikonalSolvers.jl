@@ -18,8 +18,7 @@ function EikonalSolvers.savemodelvtk(flname::String,grd::Grid2DCart,datadict::Di
 
     if kind=="cells"
 
-        nx = grd.nx
-        ny = grd.ny
+        nx, ny = grd.grsize
         h2 = grd.hgrid/2.0
 
         # cell vertices N+1 long
@@ -83,9 +82,7 @@ function EikonalSolvers.savemodelvtk(flname::String,grd::Grid3DCart,datadict::Di
 
     if kind=="cells"
 
-        nx = grd.nx
-        ny = grd.ny
-        nz = grd.nz
+        nx, ny, nz = grd.grsize
         h2 = grd.hgrid/2.0
 
         # cell vertices N+1 long
