@@ -117,6 +117,9 @@ The fields are:
 - `cooinit`: origin of the coordinate system
 - `grsize`: number of grid nodes along r and θ 
 
+Angles are in degrees; θ is the co-latitude. Constraints checked by the constructor:
+- `cooinit[1]` (the smallest radius) must be > 0, `Δr` and `Δθ` must be > 0;
+- all θ values of the grid must lie within [0°, 360°].
 
 # Example
 ```julia-repl
@@ -165,9 +168,16 @@ $(TYPEDFIELDS)
 The fields are:    
 - `Δr`: spacing of the grid nodes along the radial coordinate r
 - `Δθ`: spacing of the grid nodes along the θ coordinate
-- `Δφ`: spacing of the grid nodes along the θ coordinate
+- `Δφ`: spacing of the grid nodes along the φ coordinate
 - `cooinit`: origin of the coordinate system
 - `grsize`: number of grid nodes along r, θ and φ 
+
+Angles are in degrees; θ is the co-latitude and φ the longitude. Constraints checked
+by the constructor:
+- `cooinit[1]` (the smallest radius) must be > 0, `Δr`, `Δθ` and `Δφ` must be > 0;
+- all θ values of the grid must lie strictly between 0° and 180° (the poles are
+  excluded, since sin(θ) = 0 there);
+- all φ values of the grid must lie within [-180°, 360°].
 
 # Example
 ```julia-repl

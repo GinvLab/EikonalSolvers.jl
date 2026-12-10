@@ -42,6 +42,7 @@ tracerays
 EikonalSolvers.HMCtraveltimes
 EikonalSolvers.HMCtraveltimes.EikonalProbVel
 EikonalSolvers.HMCtraveltimes.EikonalProbSrcLoc
+EikonalSolvers.HMCtraveltimes.EikonalProbVelAndSrcLoc
 ```
 
 ## Extensions

@@ -10,7 +10,7 @@ Depth = 2
 
 A library to perform seismic traveltime computations by solving the eikonal equation in two (2D) and three dimensions (3D) with the possibility of computing the gradient of a misfit function with respect to the velocity model and the source location. The coordinate system can be either regular Cartesian or spherical. The forward algorithm is based on a fast marching (FMM) method (2nd order) with a refinement of the grid around the source location. The computation of the gradient relies on the discrete adjoint method.
 
-For historical reasons, alternative solvers are available (poorly maintained), including a first order FMM method and the fast sweeping (FS) method for global updates with different kinds of local stencils. Additionally, a continuos adjoint method to calculate the gradient is also provided.
+The source code also contains, for historical reasons, alternative solvers (a first-order FMM, the fast sweeping (FS) method with different kinds of local stencils, and a continuous adjoint method for the gradient). They are not maintained and are currently not included in the package.
 
 Both forward and gradient (adjoint) computations can be run in paralle using either Julia's distributed computing functions for distributed memory or threads for multicore processor. The parallelisation scheme is "by source", distributing calculations for different seismic sources to different processors.
 
@@ -60,7 +60,14 @@ For details please refer to the paper [^Zuninoetal2025].
 
 ## Numerical implementation
 
-The solver for the eikonal equation ([^ZuninoGebraadetal2023]) is a second-order fast marching method (FMM) ([^Sethian1996], [^SethianPopovici1999]) using traditional stencils (e.g., [^RawlinsonSambridge2004]), with an additional refinement of the grid around the source.
+The solver for the eikonal equation ([^ZuninoGebraadetal2023]) is a second-order fast marching method (FMM) ([^Sethian1996], [^SethianPopovici1999]) using traditional one-sided stencils (e.g., [^RawlinsonSambridge2004]), with an additional refinement of the grid around the source.
+
+A few modifications of the classical scheme make the computed traveltimes vary continuously with the source position, including when the source lies exactly halfway between two grid nodes:
+* **Smooth switch between first and second order.** The classical choice between a first- and a second-order stencil (use the second-order one if the point two steps upwind has a smaller traveltime than the point one step upwind) is a discontinuous test. Instead, the second-order correction term is weighted by a factor ``w \in [0,1]`` that varies smoothly with the difference ``t_1 - t_2`` of the two upwind traveltimes: ``w=0`` (first order) when ``t_2 \geq t_1``, and ``w=1`` (classical second order) when ``t_1 - t_2`` exceeds a small fraction of the time needed to cross a grid cell. The blending therefore only acts where the wavefront propagates almost perpendicularly to a stencil axis.
+* **Stencils straddling the source.** A second-order stencil whose two upwind points lie on opposite sides of the source is never used close to the source, where the traveltime is strongly curved. Farther away, its blending interval is shifted by an amount that depends smoothly on the source position, so that such stencils are fully second order when the source is halfway between two nodes.
+* **Upwind-consistent update.** When the solution of the local quadratic equation is smaller than the traveltime contributed by one of the axes (i.e., that axis is not actually upwind), the axis is dropped and the equation solved again.
+
+The discrete adjoint (see below) is the exact derivative of this discrete forward scheme, including the dependence of the blending weights on the traveltimes, on the velocity and on the source position. The script `examples/test_fwd_grad/compare_grad_adjoint_FD_2D.jl` compares, on a small 2D model, the adjoint gradients with respect to velocity and source location with finite differences computed by perturbing one parameter at a time.
 
 Regarding the gradient of the misfit function with respect to velocity, the misfit function (without considering the prior) is defined as
 ```math
@@ -246,7 +253,7 @@ Symbol | How to render
 θ | \theta^TAB
 φ | \varphi^TAB
 
-The function for traveltimes in spherical coordinates, analogously to the Cartesian case, is `traveltime2Dsphere()`.
+Traveltimes in spherical coordinates are computed, as in the Cartesian case, with [`eiktraveltime`](@ref), passing a spherical grid. Angles are in degrees; see [`Grid2DSphere`](@ref) and [`Grid3DSphere`](@ref) for the allowed ranges of the coordinates.
 The grid setup and forward computations are carried out as shown in the following script.
 ```@example fullsph
 using EikonalSolvers
@@ -426,7 +433,7 @@ The gradient is returned as an array where each row contains the partial derivat
 
 [^ZuninoGebraadetal2023]: Zunino A., Gebraad, L., Ghirotto, A. and Fichtner, A., (2023). HMCLab a framework for solving diverse geophysical inverse problems using the Hamiltonian Monte Carlo algorithm, Geophysical Journal International, Volume 235, Issue 3, December 2023, Pages 2979–2991, https://doi.org/10.1093/gji/ggad403.
 
-[^Zuninoetal2025]: Andrea Zunino, Scott Keating, Andreas Fichtner (2025), **A discrete adjoint method for deterministic and probabilistic eikonal-equation-based inversion of traveltime for velocity and source location, arXiv preprint arXiv:2501.13532.
+[^Zuninoetal2025]: Andrea Zunino, Scott Keating, Andreas Fichtner (2025), A discrete adjoint method for deterministic and probabilistic eikonal-equation-based inversion of traveltime for velocity and source location, Geophysical Journal International, Volume 243, Issue 1, October 2025, ggaf283, https://doi.org/10.1093/gji/ggaf283.
  
 [^LeungQian2006]: Leung, S. and Qian, J. (2006). An adjoint state method for three-dimensional transmission traveltime tomography using first-arrivals. Communications in Mathematical Sciences, 4(1), 249-266.
 
