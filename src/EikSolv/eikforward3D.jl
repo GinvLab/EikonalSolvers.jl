@@ -112,9 +112,37 @@ end
 
 @inline function calcttpt_2ndord_3D(fmmvars::FMMVars3D,vel::Array{Float64,3},
                                     grd::G,i::Int64,j::Int64,k::Int64) where {G<:AbstractGridEik3D}
+    ## A stencil along an axis straddles the source (upwind points on opposite sides
+    ##  of it, see `stencilstraddlessrc`) only for nodes two cells away from the source
+    ##  cell along that axis. For all other nodes use the version of the stencil
+    ##  compiled without the straddle-related code (identical results, faster).
+    @inbounds ξ1 = fmmvars.srcidxpos[1]
+    csrc1 = unsafe_trunc(Int64, ξ1)
+    onl1 = Float64(csrc1) == ξ1
+    @inbounds ξ2 = fmmvars.srcidxpos[2]
+    csrc2 = unsafe_trunc(Int64, ξ2)
+    onl2 = Float64(csrc2) == ξ2
+    @inbounds ξ3 = fmmvars.srcidxpos[3]
+    csrc3 = unsafe_trunc(Int64, ξ3)
+    onl3 = Float64(csrc3) == ξ3
+    maystraddle = (!onl1 && (i == csrc1-1 || i == csrc1+2)) ||
+        (!onl2 && (j == csrc2-1 || j == csrc2+2)) ||
+        (!onl3 && (k == csrc3-1 || k == csrc3+2))
+    if maystraddle
+        return _calcttpt_2ndord_3D(fmmvars, vel, grd, i,j,k, Val(true))
+    else
+        return _calcttpt_2ndord_3D(fmmvars, vel, grd, i,j,k, Val(false))
+    end
+end
+
+@inline function _calcttpt_2ndord_3D(fmmvars::FMMVars3D,vel::Array{Float64,3},
+                                    grd::G,i::Int64,j::Int64,k::Int64,
+                                    ::Val{CHKSTR}) where {G<:AbstractGridEik3D,CHKSTR}
     n1,n2,n3 = grd.grsize
     Δh = _local_dh3D(grd, i, j)
+    invΔh = 1.0 ./ Δh
     @inbounds slowcurpt = 1.0/vel[i,j,k]
+    @inbounds velcurpt = vel[i,j,k]
 
     status = fmmvars.status
     ttime  = fmmvars.ttime
@@ -122,6 +150,14 @@ end
     @inbounds ξsrc1 = fmmvars.srcidxpos[1]
     @inbounds ξsrc2 = fmmvars.srcidxpos[2]
     @inbounds ξsrc3 = fmmvars.srcidxpos[3]
+    ## grid cell containing the source and whether the source lies on a grid line,
+    ##  for the (integer) test of stencils straddling the source (`stencilstraddlessrc`)
+    csrc1 = unsafe_trunc(Int64, ξsrc1)
+    onl1 = Float64(csrc1) == ξsrc1
+    csrc2 = unsafe_trunc(Int64, ξsrc2)
+    onl2 = Float64(csrc2) == ξsrc2
+    csrc3 = unsafe_trunc(Int64, ξsrc3)
+    onl3 = Float64(csrc3) == ξsrc3
 
     alpha = 0.0
     beta  = 0.0
@@ -131,11 +167,14 @@ end
     cd2 = Int8(0)
     cd3 = Int8(0)
     ca1 = 0.0
-    aa1 = 0.0
+    cb1 = 1.0
+    nm1 = 0.0
     ca2 = 0.0
-    aa2 = 0.0
+    cb2 = 1.0
+    nm2 = 0.0
     ca3 = 0.0
-    aa3 = 0.0
+    cb3 = 1.0
+    nm3 = 0.0
 
     ## 3 axes, x, y and z
     for axis=1:3
@@ -145,6 +184,10 @@ end
         chosenval2 = HUGE
         wblend = 0.0
         cd_ax = Int8(0)
+        @inbounds deltah = Δh[axis]
+        @inbounds invh = invΔh[axis]
+        ## inverse of the width of the blending interval of t1-t2 (see `blend2ndord`)
+        invδ = velcurpt * invh * (1.0/BLEND_EPS)
 
         for l=1:2
             sgn = (l==1) ? 1 : -1
@@ -177,23 +220,27 @@ end
                     ##  t1-t2, shifted for stencils straddling the source (see `blend2ndord`
                     ##  and `straddleshift` in eikutils.jl). A straddling stencil is never
                     ##  used near the source (geometric test).
-                    straddles = axis==1 ? stencilstraddlessrc(ξsrc1, i1, i2) :
-                                axis==2 ? stencilstraddlessrc(ξsrc2, j1, j2) :
-                                          stencilstraddlessrc(ξsrc3, k1, k2)
-                    nearsrc   = axis==1 ? (isnearsrc(ξsrc2, j) && isnearsrc(ξsrc3, k)) :
-                                axis==2 ? (isnearsrc(ξsrc1, i) && isnearsrc(ξsrc3, k)) :
-                                          (isnearsrc(ξsrc1, i) && isnearsrc(ξsrc2, j))
-                    if !isonb2nd && (@inbounds status[i2,j2,k2]) == 0x02 && !(straddles && nearsrc)
+                    if !isonb2nd && (@inbounds status[i2,j2,k2]) == 0x02
+                        straddles = CHKSTR && (axis==1 ? (!onl1 && min(i1, i2) == csrc1) :
+                                    axis==2 ? (!onl2 && min(j1, j2) == csrc2) :
+                                              (!onl3 && min(k1, k2) == csrc3))
+                        if straddles
+                            nearsrc = axis==1 ? (isnearsrc(ξsrc2, j) && isnearsrc(ξsrc3, k)) :
+                                      axis==2 ? (isnearsrc(ξsrc1, i) && isnearsrc(ξsrc3, k)) :
+                                                (isnearsrc(ξsrc1, i) && isnearsrc(ξsrc2, j))
+                            nearsrc && continue
+                        end
                         @inbounds testval2 = ttime[i2,j2,k2]
                         σb = straddles ? (axis==1 ? straddleshift(ξsrc1, i1, i2)[1] :
                                          axis==2 ? straddleshift(ξsrc2, j1, j2)[1] :
                                                    straddleshift(ξsrc3, k1, k2)[1]) : 0.0
-                        wb, _, _ = blend2ndord(chosenval1, testval2, Δh[axis], slowcurpt, σb)
+                        wb = smoothstep01((chosenval1 - testval2)*invδ + σb)   # = blend2ndord(...)[1]
                         if wb > 0.0
                             chosenval2 = testval2
                             wblend = wb
                             use2ndord = true
-                            cd_ax = Int8(-2*sgn)
+                            ## ±3: 2nd order straddling the source (see `_stencil_contrib`)
+                            cd_ax = Int8((straddles ? -3 : -2)*sgn)
                         end
                     end
                 end
@@ -208,39 +255,45 @@ end
             cd3 = cd_ax
         end
 
-        @inbounds deltah = Δh[axis]
-        caax, aaax = 0.0, 0.0
-        if use2ndord && use1stord
-            ## blended derivative: (t-t1)/h + w*(t-2t1+t2)/(2h) = cb*(t - tmpa2)
-            ##  (w=1: classical 2nd order, w=0: 1st order)
-            cb = 1.0 + 0.5*wblend
-            tmpa2 = ((1.0 + wblend)*chosenval1 - 0.5*wblend*chosenval2) / cb
-            curalpha = cb^2 / deltah^2
-            caax, aaax = curalpha, tmpa2
-            alpha += curalpha
-            beta  += (-2.0*curalpha * tmpa2)
-            gamma += curalpha * tmpa2^2
-        elseif use1stord
-            curalpha = 1.0/deltah^2
-            caax, aaax = curalpha, chosenval1
-            alpha += curalpha
-            beta  += (-2.0*curalpha * chosenval1)
-            gamma += curalpha * chosenval1^2
+        ## one-sided derivative along the axis written as (cb*t - num)/h:
+        ##  1st order: cb = 1, num = t1;
+        ##  blended 2nd order, (t-t1)/h + w*(t-2t1+t2)/(2h) (w=1: classical 2nd order):
+        ##   cb = 1 + w/2, num = (1+w)*t1 - (w/2)*t2
+        ## The term contributes ca*(t - num/cb)^2 to the quadratic, with ca = (cb/h)^2.
+        caax, cbax, nmax = 0.0, 1.0, 0.0
+        if use1stord
+            if use2ndord
+                cbax = 1.0 + 0.5*wblend
+                nmax = (1.0 + wblend)*chosenval1 - 0.5*wblend*chosenval2
+            else
+                nmax = chosenval1
+            end
+            ih2 = invh*invh
+            caax = cbax*cbax*ih2
+            alpha += caax
+            beta  += -2.0*cbax*nmax*ih2
+            gamma += nmax*nmax*ih2
         end
         if axis==1
-            ca1, aa1 = caax, aaax
+            ca1, cb1, nm1 = caax, cbax, nmax
         elseif axis==2
-            ca2, aa2 = caax, aaax
+            ca2, cb2, nm2 = caax, cbax, nmax
         else
-            ca3, aa3 = caax, aaax
+            ca3, cb3, nm3 = caax, cbax, nmax
         end
     end
 
     sqarg = beta^2 - 4.0*alpha*gamma
 
     if sqarg >= 0.0
+        ## fast path: all axes are upwind consistent (the usual case)
+        soughtt = (-beta + sqrt(sqarg)) / (2.0*alpha)
+        ##  (an unused axis has cb=1, num=0 and always passes, since soughtt > 0)
+        if (soughtt*cb1 >= nm1) & (soughtt*cb2 >= nm2) & (soughtt*cb3 >= nm3)
+            return soughtt, cd1, cd2, cd3
+        end
         ## largest root, dropping axes violating upwind consistency (see eikutils.jl)
-        soughtt, (inc1, inc2, inc3,) = solve_upwind_quadratic((ca1, ca2, ca3,), (aa1, aa2, aa3,), slowcurpt)
+        soughtt, (inc1, inc2, inc3,) = solve_upwind_quadratic((ca1, ca2, ca3,), (nm1/cb1, nm2/cb2, nm3/cb3,), slowcurpt)
         cd1 = inc1 ? cd1 : Int8(0)
         cd2 = inc2 ? cd2 : Int8(0)
         cd3 = inc3 ? cd3 : Int8(0)

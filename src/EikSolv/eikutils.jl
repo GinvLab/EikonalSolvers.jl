@@ -208,7 +208,7 @@ $(TYPEDSIGNATURES)
   just before or just after it.
  Returns `t` and, for each axis, whether it is used.
 """
-@inline function solve_upwind_quadratic(ca::NTuple{N,Float64}, aa::NTuple{N,Float64},
+@noinline function solve_upwind_quadratic(ca::NTuple{N,Float64}, aa::NTuple{N,Float64},
                                         slow::Float64) where {N}
     inc = MVector{N,Bool}(ntuple(d -> ca[d] > 0.0, N))
     while true
@@ -244,6 +244,11 @@ end
   over which the 2nd-order correction term is progressively switched on.
 """
 const BLEND_EPS = 0.2
+
+"""
+ C¹ smoothstep: 0 for `x <= 0`, `3x² - 2x³` for `0 < x < 1`, 1 for `x >= 1`.
+"""
+@inline smoothstep01(x::Float64) = x <= 0.0 ? 0.0 : (x >= 1.0 ? 1.0 : x * x * (3.0 - 2.0 * x))
 
 """
 $(TYPEDSIGNATURES)

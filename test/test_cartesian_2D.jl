@@ -185,11 +185,13 @@ function test_gradvel_2D()
 
     coordsrc1 = [grd.hgrid*(nx÷2)+0.23*grd.hgrid  grd.hgrid*(ny÷2)-0.6*grd.hgrid]
 
-    tolerr = [7.04e-6,
-              7.57e-6]
+    ## 4th-order FD with dh=0.1 below: errors ~9e-8 (max) and ~6e-7 (norm); a 2nd-order
+    ##  FD with a small step is dominated by round-off (~1e-5) instead
+    tolerr = [3.0e-7,
+              3.0e-7]
 
-    tolnorm = [4.20e-5
-               4.35e-5]
+    tolnorm = [2.0e-6
+               2.0e-6]
 
     r=0
     for refinesrc in [false,true]
@@ -223,20 +225,17 @@ function test_gradvel_2D()
         misf2 = eikttimemisfit(vel0,grd,coordsrc2,
                                coordrec,dobs,stdobs;
                                extraparams=extraparams)
-        dh = 0.001
+        ## 4th-order central finite differences
+        dh = 0.1
+        misfdh(i,j,δ) = (velδ = copy(vel0); velδ[i,j] += δ;
+                         eikttimemisfit(velδ,grd,coordsrc2,coordrec,dobs,stdobs;
+                                        extraparams=extraparams))
 
         gradvel_FD = similar(gradvel)
         for j=1:ny
             for i=1:nx
-                velpdh = copy(vel0)
-                velpdh[i,j] += dh
-                velmdh = copy(vel0)
-                velmdh[i,j] -= dh
-                misf_pdh = eikttimemisfit(velpdh,grd,coordsrc2,coordrec,dobs,stdobs;
-                                        extraparams=extraparams)
-                misf_mdh = eikttimemisfit(velmdh,grd,coordsrc2,coordrec,dobs,stdobs;
-                                        extraparams=extraparams)
-                gradvel_FD[i,j] = (misf_pdh-misf_mdh)/(2*dh)
+                gradvel_FD[i,j] = (8.0*(misfdh(i,j,dh) - misfdh(i,j,-dh)) -
+                                   (misfdh(i,j,2dh) - misfdh(i,j,-2dh))) / (12*dh)
             end
         end
 

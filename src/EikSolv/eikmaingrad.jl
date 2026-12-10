@@ -244,50 +244,95 @@ end
 ##############################################################################
 
 """
-    _stencil_contrib(ttime, status_m, code, m, stride, inv_dh, slow, ξsrc, ia)
+    _stencil_contrib(ttime, status_m, code, m, stride, inv_dh, vel_m, ξsrc, nax)
 
 Linearization of the (squared) one-sided derivative of node `m` along one axis.
 With `σ = ±1/h`, the derivative is `du = -σ [(t0-t1) + w (t0-2t1+t2)/2]`, where the
-2nd-order weight `w` (0 for codes ±1) depends on `t1-t2` and on the slowness `slow`
-(see `blend2ndord`) and, for stencils straddling the source, on the source position
-`ξsrc` along the axis (fractional grid index; `ia` is the index of node `m` along the
-same axis, see `straddleshift`). Returns `∂(du²)/∂t0`, `(i1, ∂(du²)/∂t1)`,
+2nd-order weight `w` (0 for codes ±1) depends on `t1-t2` and on the slowness `1/vel_m`
+(see `blend2ndord`) and, for stencils straddling the source (codes ±3), on the source
+position `ξsrc` along the axis (fractional grid index, see `straddleshift`); `nax` is the
+number of grid nodes along the axis.
+Codes: 0 no contribution, ±1 1st order, ±2 (blended) 2nd order, ±3 (blended) 2nd order
+straddling the source; the sign gives the side of the upwind points. Returns `∂(du²)/∂t0`, `(i1, ∂(du²)/∂t1)`,
 `(i2, ∂(du²)/∂t2)`, `∂(du²)/∂slow` and `∂(du²)/∂ξsrc`.
 """
 @inline function _stencil_contrib(ttime::Array{Float64}, status_m::UInt8, code::Int8,
-                                  m::Int64, stride::Int64, inv_dh::Float64, slow::Float64,
-                                  ξsrc::Float64, ia::Int64)
+                                  m::Int64, stride::Int64, inv_dh::Float64, vel_m::Float64,
+                                  ξsrc::Float64, nax::Int64)
     if code == Int8(0) || status_m < 0x02
         return 0.0, 0, 0.0, 0, 0.0, 0.0, 0.0
+    end
+    absc = abs(code)
+    if absc == Int8(3)
+        ## stencil straddling the source (rare): kept out of the hot path
+        return _stencil_contrib_2nd(ttime, code, m, stride, inv_dh, vel_m, ξsrc, nax, Val(true))
     end
     signcod = code < Int8(0) ? 1 : -1
     sgn_inv_dh = signcod * inv_dh
     @inbounds t0 = ttime[m]
     i1 = m + signcod * stride
     @inbounds t1 = ttime[i1]
-    if abs(code) == Int8(1)
+    if absc == Int8(1)
         c0 = -sgn_inv_dh
         c1 =  sgn_inv_dh
         du = c0 * t0 + c1 * t1
         two_du = 2.0 * du
         return two_du * c0, i1, two_du * c1, 0, 0.0, 0.0, 0.0
-    else
-        i2 = m + 2 * signcod * stride
-        @inbounds t2 = ttime[i2]
-        σ, dσ = straddleshift(ξsrc, ia + signcod, ia + 2 * signcod)
-        w, dw, dwσ = blend2ndord(t1, t2, 1.0 / inv_dh, slow, σ)
-        q = t0 - 2.0 * t1 + t2
-        c0 = -(1.0 + 0.5 * w) * sgn_inv_dh
-        c1 =  ((1.0 + w) - 0.5 * q * dw) * sgn_inv_dh
-        c2 = -(0.5 * w - 0.5 * q * dw) * sgn_inv_dh
-        du = -sgn_inv_dh * ((t0 - t1) + 0.5 * w * q)
-        two_du = 2.0 * du
-        ## dw/dslow = -(t1-t2)/slow * dw/d(t1-t2)
-        ddu_ds = sgn_inv_dh * 0.5 * q * (t1 - t2) * dw / slow
-        ## w depends on the source position through σ (straddling stencils)
-        ddu_dξ = -sgn_inv_dh * 0.5 * q * dwσ * dσ
-        return two_du * c0, i1, two_du * c1, i2, two_du * c2, two_du * ddu_ds, two_du * ddu_dξ
     end
+    return _stencil_contrib_2nd(ttime, code, m, stride, inv_dh, vel_m, ξsrc, nax, Val(false))
+end
+
+"""
+ (Blended) 2nd-order part of `_stencil_contrib`, for codes ±2 (`STR=false`) or ±3
+ (stencils straddling the source, `STR=true`).
+"""
+@inline function _stencil_contrib_2nd(ttime::Array{Float64}, code::Int8, m::Int64,
+                                      stride::Int64, inv_dh::Float64, vel_m::Float64,
+                                      ξsrc::Float64, nax::Int64, ::Val{STR}) where {STR}
+    signcod = code < Int8(0) ? 1 : -1
+    sgn_inv_dh = signcod * inv_dh
+    @inbounds t0 = ttime[m]
+    i1 = m + signcod * stride
+    @inbounds t1 = ttime[i1]
+    i2 = m + 2 * signcod * stride
+    @inbounds t2 = ttime[i2]
+    if STR
+        ia = rem(div(m - 1, stride), nax) + 1   # index of node m along the axis
+        σ, dσ = straddleshift(ξsrc, ia + signcod, ia + 2 * signcod)
+    else
+        σ, dσ = 0.0, 0.0
+    end
+    ## blending weight w, computed exactly as in the forward stencil
+    ##  (`calcttpt_2ndord_2D/3D`), x = (t1-t2)/(BLEND_EPS*h*slow) + σ
+    invδ = vel_m * inv_dh * (1.0/BLEND_EPS)
+    x = (t1 - t2) * invδ + σ
+    q = t0 - 2.0 * t1 + t2
+    if x >= 1.0
+        ## saturated, w = 1 (the usual case): classical 2nd order, no dependence of w
+        ##  on slowness or source position (same values as the general formulas below)
+        c0 = -1.5 * sgn_inv_dh
+        c1 =  2.0 * sgn_inv_dh
+        c2 = -0.5 * sgn_inv_dh
+        du = -sgn_inv_dh * ((t0 - t1) + 0.5 * q)
+        two_du = 2.0 * du
+        return two_du * c0, i1, two_du * c1, i2, two_du * c2, 0.0, 0.0
+    end
+    ## w = smoothstep(x) (see `blend2ndord`); clamping gives exactly w = 0 and zero
+    ##  derivatives below the blending interval
+    xc  = min(max(x, 0.0), 1.0)
+    w   = xc * xc * (3.0 - 2.0 * xc)
+    dwx = 6.0 * xc * (1.0 - xc)       # dw/dx
+    dw  = dwx * invδ                   # dw/d(t1-t2)
+    c0 = -(1.0 + 0.5 * w) * sgn_inv_dh
+    c1 =  ((1.0 + w) - 0.5 * q * dw) * sgn_inv_dh
+    c2 = -(0.5 * w - 0.5 * q * dw) * sgn_inv_dh
+    du = -sgn_inv_dh * ((t0 - t1) + 0.5 * w * q)
+    two_du = 2.0 * du
+    ## dw/dslow = -(t1-t2)/slow * dw/d(t1-t2), with 1/slow = vel
+    ddu_ds = sgn_inv_dh * 0.5 * q * (t1 - t2) * dw * vel_m
+    ## w depends on the source position through σ (straddling stencils only)
+    ddu_dξ = STR ? -sgn_inv_dh * 0.5 * q * dwx * dσ : 0.0
+    return two_du * c0, i1, two_du * c1, i2, two_du * c2, two_du * ddu_ds, two_du * ddu_dξ
 end
 
 """
@@ -318,20 +363,21 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
     codeDeriv = adjvars.codeDeriv
     nstart = adjvars.lastcomputedtt[]
     nstop  = adjvars.naccinit[] + 1
-    CI = CartesianIndices(ttime)
 
+    ## local accumulators for dfdξ (kept in registers)
+    dξ1 = 0.0
+    dξ2 = 0.0
     @inbounds for fmm_idx = nstart:-1:nstop
         m = lfmm2grid[fmm_idx]
         st_m = status[m]
-        slow_m = 1.0 / vel[m]
-        I_m = CI[m]
-        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_h, slow_m, srcidxpos[1], I_m[1])
-        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_h, slow_m, srcidxpos[2], I_m[2])
+        vel_m = vel[m]
+        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_h, vel_m, srcidxpos[1], size(ttime, 1))
+        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_h, vel_m, srcidxpos[2], size(ttime, 2))
         λ_m = adj_grid[m] / (dx0 + dy0)
         adj_grid[m] = λ_m
         dfds[m] = dxs + dys
-        dfdξ[1] += λ_m * dxξ
-        dfdξ[2] += λ_m * dyξ
+        dξ1 += λ_m * dxξ
+        dξ2 += λ_m * dyξ
         if ix1 != 0
             adj_grid[ix1] -= wx1 * λ_m
             if ix2 != 0
@@ -345,6 +391,9 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
             end
         end
     end
+    dfdξ[1] += dξ1
+    dfdξ[2] += dξ2
+
     return nothing
 end
 
@@ -364,22 +413,23 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
     codeDeriv = adjvars.codeDeriv
     nstart = adjvars.lastcomputedtt[]
     nstop  = adjvars.naccinit[] + 1
-    CI = CartesianIndices(ttime)
 
+    ## local accumulators for dfdξ (kept in registers)
+    dξ1 = 0.0
+    dξ2 = 0.0
     @inbounds for fmm_idx = nstart:-1:nstop
         m = lfmm2grid[fmm_idx]
         st_m = status[m]
-        slow_m = 1.0 / vel[m]
-        I_m = CI[m]
+        vel_m = vel[m]
         i_rad = rem(m - 1, n1) + 1
         inv_darc = 1.0 / (grd.r[i_rad] * dθ_rad)
-        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr, slow_m, srcidxpos[1], I_m[1])
-        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_darc, slow_m, srcidxpos[2], I_m[2])
+        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr, vel_m, srcidxpos[1], size(ttime, 1))
+        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_darc, vel_m, srcidxpos[2], size(ttime, 2))
         λ_m = adj_grid[m] / (dx0 + dy0)
         adj_grid[m] = λ_m
         dfds[m] = dxs + dys
-        dfdξ[1] += λ_m * dxξ
-        dfdξ[2] += λ_m * dyξ
+        dξ1 += λ_m * dxξ
+        dξ2 += λ_m * dyξ
         if ix1 != 0
             adj_grid[ix1] -= wx1 * λ_m
             if ix2 != 0
@@ -393,6 +443,9 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
             end
         end
     end
+    dfdξ[1] += dξ1
+    dfdξ[2] += dξ2
+
     return nothing
 end
 
@@ -412,22 +465,24 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
     codeDeriv = adjvars.codeDeriv
     nstart = adjvars.lastcomputedtt[]
     nstop  = adjvars.naccinit[] + 1
-    CI = CartesianIndices(ttime)
 
+    ## local accumulators for dfdξ (kept in registers)
+    dξ1 = 0.0
+    dξ2 = 0.0
+    dξ3 = 0.0
     @inbounds for fmm_idx = nstart:-1:nstop
         m = lfmm2grid[fmm_idx]
         st_m = status[m]
-        slow_m = 1.0 / vel[m]
-        I_m = CI[m]
-        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_h, slow_m, srcidxpos[1], I_m[1])
-        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_h, slow_m, srcidxpos[2], I_m[2])
-        dz0, iz1, wz1, iz2, wz2, dzs, dzξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, n1n2, inv_h, slow_m, srcidxpos[3], I_m[3])
+        vel_m = vel[m]
+        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_h, vel_m, srcidxpos[1], size(ttime, 1))
+        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, n1, inv_h, vel_m, srcidxpos[2], size(ttime, 2))
+        dz0, iz1, wz1, iz2, wz2, dzs, dzξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, n1n2, inv_h, vel_m, srcidxpos[3], size(ttime, 3))
         λ_m = adj_grid[m] / (dx0 + dy0 + dz0)
         adj_grid[m] = λ_m
         dfds[m] = dxs + dys + dzs
-        dfdξ[1] += λ_m * dxξ
-        dfdξ[2] += λ_m * dyξ
-        dfdξ[3] += λ_m * dzξ
+        dξ1 += λ_m * dxξ
+        dξ2 += λ_m * dyξ
+        dξ3 += λ_m * dzξ
         if ix1 != 0
             adj_grid[ix1] -= wx1 * λ_m
             if ix2 != 0
@@ -447,6 +502,10 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
             end
         end
     end
+    dfdξ[1] += dξ1
+    dfdξ[2] += dξ2
+    dfdξ[3] += dξ3
+
     return nothing
 end
 
@@ -468,28 +527,30 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
     codeDeriv = adjvars.codeDeriv
     nstart = adjvars.lastcomputedtt[]
     nstop  = adjvars.naccinit[] + 1
-    CI = CartesianIndices(ttime)
 
+    ## local accumulators for dfdξ (kept in registers)
+    dξ1 = 0.0
+    dξ2 = 0.0
+    dξ3 = 0.0
     @inbounds for fmm_idx = nstart:-1:nstop
         m = lfmm2grid[fmm_idx]
         st_m = status[m]
-        slow_m = 1.0 / vel[m]
-        I_m = CI[m]
+        vel_m = vel[m]
         _, rem_rθ = divrem(m - 1, nr_nθ)
         j0, i0 = divrem(rem_rθ, nr)
         ri = grd.r[i0 + 1]
         inv_darc_θ = 1.0 / (ri * dθ_rad)
         inv_darc_φ = 1.0 / (ri * sind(grd.θ[j0 + 1]) * dφ_rad)
 
-        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr, slow_m, srcidxpos[1], I_m[1])
-        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, nr, inv_darc_θ, slow_m, srcidxpos[2], I_m[2])
-        dz0, iz1, wz1, iz2, wz2, dzs, dzξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, nr_nθ, inv_darc_φ, slow_m, srcidxpos[3], I_m[3])
+        dx0, ix1, wx1, ix2, wx2, dxs, dxξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 1], m, 1, inv_dr, vel_m, srcidxpos[1], size(ttime, 1))
+        dy0, iy1, wy1, iy2, wy2, dys, dyξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 2], m, nr, inv_darc_θ, vel_m, srcidxpos[2], size(ttime, 2))
+        dz0, iz1, wz1, iz2, wz2, dzs, dzξ = _stencil_contrib(ttime, st_m, codeDeriv[m, 3], m, nr_nθ, inv_darc_φ, vel_m, srcidxpos[3], size(ttime, 3))
         λ_m = adj_grid[m] / (dx0 + dy0 + dz0)
         adj_grid[m] = λ_m
         dfds[m] = dxs + dys + dzs
-        dfdξ[1] += λ_m * dxξ
-        dfdξ[2] += λ_m * dyξ
-        dfdξ[3] += λ_m * dzξ
+        dξ1 += λ_m * dxξ
+        dξ2 += λ_m * dyξ
+        dξ3 += λ_m * dzξ
         if ix1 != 0
             adj_grid[ix1] -= wx1 * λ_m
             if ix2 != 0
@@ -509,6 +570,10 @@ function solve_adjoint_grid!(adj_grid::Vector{Float64},
             end
         end
     end
+    dfdξ[1] += dξ1
+    dfdξ[2] += dξ2
+    dfdξ[3] += dξ3
+
     return nothing
 end
 
@@ -551,7 +616,8 @@ function calcgrads_singlesrc!(gradvel1::Array{Float64,N},
     misfit1src = accum_receivers_and_misfit!(adj_grid, fmmvars.ttime, grd, xyzrecs, pickobs, stdobs)
 
     ## 2. Coarse-grid matrix-free causal adjoint sweep
-    dfds = zeros(Float64, length(adj_grid))
+    ## written by the sweep for every solved node, the only ones read below
+    dfds = Vector{Float64}(undef, length(adj_grid))
     dfdξ = zeros(Float64, N)
     solve_adjoint_grid!(adj_grid, dfds, dfdξ, fmmvars.ttime, fmmvars.status, velcart,
                         fmmvars.srcidxpos, adjvars, grd)
@@ -615,7 +681,7 @@ function calcgrads_singlesrc!(gradvel1::Array{Float64,N},
         end
         @assert h_idx == nptsonsrc
 
-        dfds_fine = zeros(Float64, length(adj_fine))
+        dfds_fine = Vector{Float64}(undef, length(adj_fine))
         dfdξ_fine = zeros(Float64, N)
         solve_adjoint_grid!(adj_fine, dfds_fine, dfdξ_fine, fmmvars_fine.ttime, fmmvars_fine.status,
                             srcrefvars.velcart_fine, fmmvars_fine.srcidxpos, adjvars_fine, grd_fine)
